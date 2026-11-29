@@ -1,0 +1,57 @@
+# Quality targets. `make check` is the gate of every task and what CI runs;
+# it needs Go and network access only the first time (to install the tools),
+# never Docker.
+
+GOLANGCI_LINT_VERSION := v2.15.0
+GOVULNCHECK_VERSION   := v1.9.0
+
+# Tools are installed per repo in ./bin so the pinned versions win over
+# whatever is on the PATH (e.g. an older golangci-lint v1).
+TOOLS_BIN     := $(CURDIR)/bin
+GOLANGCI_LINT := $(TOOLS_BIN)/golangci-lint
+GOVULNCHECK   := $(TOOLS_BIN)/govulncheck
+
+COVER_PROFILE := coverage.out
+
+.DEFAULT_GOAL := help
+
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check
+
+help: ## List the available targets
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) ## Install the pinned lint and vuln tools in ./bin
+
+$(GOLANGCI_LINT):
+	GOBIN=$(TOOLS_BIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+$(GOVULNCHECK):
+	GOBIN=$(TOOLS_BIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+
+tidy: ## Tidy go.mod and go.sum
+	go mod tidy
+
+fmt: $(GOLANGCI_LINT) ## Format the code (gofmt -s + goimports)
+	$(GOLANGCI_LINT) fmt
+
+fmt-check: ## Fail if any file is not gofmt -s formatted
+	@out="$$(gofmt -s -l .)"; \
+	if [ -n "$$out" ]; then echo "Files not formatted (run make fmt):"; echo "$$out"; exit 1; fi
+
+vet: ## Run go vet
+	go vet ./...
+
+lint: $(GOLANGCI_LINT) ## Run golangci-lint (includes the goimports check)
+	$(GOLANGCI_LINT) run ./...
+
+test: ## Run unit tests with the race detector (no Docker)
+	go test -race -count=1 ./...
+
+cover: ## Run unit tests with coverage and print the per-function summary
+	go test -race -count=1 -covermode=atomic -coverprofile=$(COVER_PROFILE) ./...
+	go tool cover -func=$(COVER_PROFILE)
+
+vuln: $(GOVULNCHECK) ## Scan dependencies and stdlib for known vulnerabilities
+	$(GOVULNCHECK) ./...
+
+check: fmt-check vet lint test vuln ## Task gate: fmt-check + vet + lint + test + vuln

@@ -1,0 +1,45 @@
+# golangci-lint v2 configuration. The version is pinned in the Makefile
+# (GOLANGCI_LINT_VERSION) and CI runs it through `make check`.
+version: "2"
+
+run:
+  # Lint integration and e2e test files too, not only unit tests.
+  build-tags:
+    - integration
+    - e2e
+
+linters:
+  # "standard" = errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose    # HTTP response bodies must be closed (provider client).
+    - errorlint    # Wrapped errors must be compared with errors.Is/As.
+    - forbidigo    # See settings: time.Now only inside the Clock implementation.
+    - gosec        # Common security mistakes.
+    - misspell
+    - noctx        # HTTP requests and queries must carry a context.
+    - nolintlint   # Every //nolint must name the linter and give a reason.
+    - revive       # Doc comments on exported identifiers, naming.
+    - unconvert
+  settings:
+    forbidigo:
+      forbid:
+        - pattern: ^time\.Now$
+          msg: "use the Clock port; only its implementation may call time.Now"
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    presets:
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true
+    goimports:
+      local-prefixes:
+        - github.com/rafaelguzmandev/transaction-execution-api

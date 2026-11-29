@@ -1,0 +1,19 @@
+# Local tool and build binaries (`make tools`, go build -o bin/...)
+/bin/
+*.test
+
+# Test and coverage artifacts
+coverage.out
+coverage.html
+
+# Local environment (use .env.example as the template)
+.env
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
