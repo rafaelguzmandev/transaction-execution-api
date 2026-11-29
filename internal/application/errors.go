@@ -1,0 +1,51 @@
+package application
+
+import "errors"
+
+// Technical provider errors (spec §6.3). A rejection confirmed by the provider
+// is not one of them: it arrives as a ProviderResult with OutcomeRejected.
+// Each sentinel decides the status the transaction is stored with.
+var (
+	// ErrProviderUnavailable means the request surely never reached the
+	// provider: the connection could not be established after the safe
+	// retries, or the circuit breaker was open (P-12, P-13). → FAILED, 503.
+	ErrProviderUnavailable = errors.New("provider unavailable")
+
+	// ErrProviderTimeout means the connection was established but no answer
+	// arrived in time, so the provider may have executed it (P-10). → UNKNOWN, 504.
+	ErrProviderTimeout = errors.New("provider timeout")
+
+	// ErrProviderInvalidResponse means the provider answered something that
+	// is not a valid approval or rejection, or the connection broke after
+	// sending (P-02…P-04, P-07…P-09, P-11). → UNKNOWN, 502.
+	ErrProviderInvalidResponse = errors.New("provider invalid response")
+)
+
+// ErrPersistence means the transaction could not be saved after its retries
+// (spec §6.4, ADR-0005). It prevails over any provider error. → 500.
+var ErrPersistence = errors.New("persistence failed")
+
+// InvalidResponseError is an ErrProviderInvalidResponse that keeps the
+// provider's transaction id when it could be read (P-02), only so it can be
+// logged for reconciliation; it never turns the transaction into EXECUTED.
+type InvalidResponseError struct {
+	// ProviderTransactionID is the provider's id, or "" if it was not readable.
+	ProviderTransactionID string
+	// Err is the underlying cause (decode error, contradiction...); may be nil.
+	Err error
+}
+
+func (e *InvalidResponseError) Error() string {
+	if e.Err == nil {
+		return ErrProviderInvalidResponse.Error()
+	}
+	return ErrProviderInvalidResponse.Error() + ": " + e.Err.Error()
+}
+
+// Unwrap lets errors.Is match both ErrProviderInvalidResponse and the cause.
+func (e *InvalidResponseError) Unwrap() []error {
+	if e.Err == nil {
+		return []error{ErrProviderInvalidResponse}
+	}
+	return []error{ErrProviderInvalidResponse, e.Err}
+}
