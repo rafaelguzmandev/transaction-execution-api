@@ -12,10 +12,11 @@ GOLANGCI_LINT := $(TOOLS_BIN)/golangci-lint
 GOVULNCHECK   := $(TOOLS_BIN)/govulncheck
 
 COVER_PROFILE := coverage.out
+FUZZTIME      ?= 30s
 
 .DEFAULT_GOAL := help
 
-.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -50,6 +51,9 @@ test: ## Run unit tests with the race detector (no Docker)
 cover: ## Run unit tests with coverage and print the per-function summary
 	go test -race -count=1 -covermode=atomic -coverprofile=$(COVER_PROFILE) ./...
 	go tool cover -func=$(COVER_PROFILE)
+
+fuzz: ## Fuzz the Money parser for FUZZTIME (default 30s)
+	go test -run='^$$' -fuzz='^FuzzParseMoney$$' -fuzztime=$(FUZZTIME) ./internal/domain
 
 vuln: $(GOVULNCHECK) ## Scan dependencies and stdlib for known vulnerabilities
 	$(GOVULNCHECK) ./...
