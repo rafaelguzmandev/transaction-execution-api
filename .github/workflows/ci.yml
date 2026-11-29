@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # go.mod declares the minimum version (go 1.25.0); CI builds with the
+      # go.mod declares the minimum version (go 1.26.0); CI builds with the
       # latest patch of the current stable line so govulncheck evaluates a
       # patched standard library.
       - uses: actions/setup-go@v6
