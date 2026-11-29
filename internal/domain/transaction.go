@@ -35,6 +35,16 @@ const (
 	StatusUnknown  Status = "UNKNOWN"
 )
 
+// Valid reports whether s is one of the four final statuses (case-sensitive).
+// The empty "not resolved" Status is not valid.
+func (s Status) Valid() bool {
+	switch s {
+	case StatusExecuted, StatusRejected, StatusFailed, StatusUnknown:
+		return true
+	}
+	return false
+}
+
 var (
 	// ErrAlreadyResolved means a second outcome was applied to a transaction
 	// that already has one. Statuses are final.
@@ -51,6 +61,25 @@ const (
 	maxAccountIDLength   = 64
 	maxDescriptionLength = 255
 )
+
+// ValidateAccountID checks the format of an account id (spec §5.1). It is
+// shared by POST and by the accountId filter of GET, which must use the same
+// format (spec §5.2). It returns nil when id is valid.
+func ValidateAccountID(id string) *FieldError {
+	var msg string
+	switch n := utf8.RuneCountInString(id); {
+	case n == 0:
+		msg = "accountId is required"
+	case n > maxAccountIDLength:
+		msg = fmt.Sprintf("accountId must be at most %d characters", maxAccountIDLength)
+	case strings.TrimSpace(id) != id:
+		// Not trimmed silently: the id is sent as-is to the provider (A-09).
+		msg = "accountId must not have leading or trailing spaces"
+	default:
+		return nil
+	}
+	return &FieldError{Code: CodeInvalidRequest, Field: "accountId", Message: msg}
+}
 
 // NewTransactionParams is the input of NewTransaction. Amount and Description
 // are pointers to tell "absent" from a zero value: a missing amount is a
@@ -99,14 +128,8 @@ func NewTransaction(p NewTransactionParams) (Transaction, error) {
 		errs = append(errs, FieldError{Code: CodeInvalidRequest, Field: field, Message: msg})
 	}
 
-	switch n := utf8.RuneCountInString(p.AccountID); {
-	case n == 0:
-		invalid("accountId", "accountId is required")
-	case n > maxAccountIDLength:
-		invalid("accountId", fmt.Sprintf("accountId must be at most %d characters", maxAccountIDLength))
-	case strings.TrimSpace(p.AccountID) != p.AccountID:
-		// Not trimmed silently: the id is sent as-is to the provider (A-09).
-		invalid("accountId", "accountId must not have leading or trailing spaces")
+	if fe := ValidateAccountID(p.AccountID); fe != nil {
+		errs = append(errs, *fe)
 	}
 	if !p.Type.Valid() {
 		invalid("type", "type must be CREDIT or DEBIT")

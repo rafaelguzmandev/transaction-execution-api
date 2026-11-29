@@ -2,18 +2,18 @@ package application
 
 import "testing"
 
-func TestPage_FR10_Offset(t *testing.T) {
+func TestPageWindow_FR10_Offset(t *testing.T) {
 	tests := []struct {
-		page Page
-		want int
+		page, limit int
+		want        Page
 	}{
-		{Page{Number: 1, Limit: 20}, 0},
-		{Page{Number: 2, Limit: 20}, 20},
-		{Page{Number: 3, Limit: 100}, 200},
+		{1, 20, Page{Offset: 0, Limit: 21}},
+		{2, 20, Page{Offset: 20, Limit: 21}},
+		{3, 100, Page{Offset: 200, Limit: 101}},
 	}
 	for _, tt := range tests {
-		if got := tt.page.Offset(); got != tt.want {
-			t.Errorf("%+v.Offset() = %d, want %d", tt.page, got, tt.want)
+		if got := pageWindow(tt.page, tt.limit); got != tt.want {
+			t.Errorf("pageWindow(%d, %d) = %+v, want %+v", tt.page, tt.limit, got, tt.want)
 		}
 	}
 }

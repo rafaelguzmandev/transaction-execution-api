@@ -21,8 +21,8 @@ type TransactionRepository interface {
 	// with the same id (ADR-0005).
 	Save(ctx context.Context, tx domain.Transaction) error
 	// List returns the matching transactions ordered by createdAt DESC, id
-	// DESC, starting at p.Offset() and returning at most p.Limit rows. The
-	// caller asks for one extra row to compute hasNext without COUNT(*).
+	// DESC, skipping p.Offset rows and returning at most p.Limit rows. The
+	// List use case asks for one extra row to compute hasNext without COUNT(*).
 	List(ctx context.Context, f ListFilter, p Page) ([]domain.Transaction, error)
 }
 
@@ -46,11 +46,10 @@ type ListFilter struct {
 	Type      domain.Type
 }
 
-// Page selects a page of results. Number starts at 1.
+// Page is the window of rows the repository returns. It holds an explicit
+// offset rather than a page number because the use case asks for limit+1
+// rows: deriving the offset from that limit would make pages overlap.
 type Page struct {
-	Number int
+	Offset int
 	Limit  int
 }
-
-// Offset returns how many rows precede this page.
-func (p Page) Offset() int { return (p.Number - 1) * p.Limit }

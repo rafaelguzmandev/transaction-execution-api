@@ -424,3 +424,48 @@ func assertSameRequestData(t *testing.T, before, after Transaction) {
 		t.Errorf("request data changed across transition")
 	}
 }
+
+func TestStatus_FR10_Valid(t *testing.T) {
+	for _, tt := range []struct {
+		in   Status
+		want bool
+	}{
+		{StatusExecuted, true}, {StatusRejected, true}, {StatusFailed, true}, {StatusUnknown, true},
+		{"", false}, {"PENDING", false}, {"unknown", false}, {"FOO", false},
+	} {
+		if got := tt.in.Valid(); got != tt.want {
+			t.Errorf("Status(%q).Valid() = %v, want %v", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestValidateAccountID_FR10_SameFormatAsPost(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		in   string
+		ok   bool
+	}{
+		{"valid", "acc-123456", true},
+		{"max length in runes", strings.Repeat("ñ", 64), true},
+		{"empty", "", false},
+		{"too long", strings.Repeat("a", 65), false},
+		{"leading space", " acc", false},
+		{"trailing space", "acc ", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fe := ValidateAccountID(tt.in)
+			if tt.ok {
+				if fe != nil {
+					t.Fatalf("ValidateAccountID(%q) = %+v, want nil", tt.in, fe)
+				}
+				return
+			}
+			if fe == nil {
+				t.Fatalf("ValidateAccountID(%q) = nil, want a FieldError", tt.in)
+			}
+			if fe.Code != CodeInvalidRequest || fe.Field != "accountId" || fe.Message == "" {
+				t.Errorf("FieldError = %+v, want INVALID_REQUEST on accountId with a message", fe)
+			}
+		})
+	}
+}

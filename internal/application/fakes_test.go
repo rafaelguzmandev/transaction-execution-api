@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,10 +67,12 @@ func (p *FakeProvider) Calls() int {
 }
 
 // FakeRepository stores what Save receives. The first FailTimes calls fail
-// with FailErr; later ones succeed.
+// with FailErr; later ones succeed. List reads from Rows.
 type FakeRepository struct {
 	FailTimes int
 	FailErr   error
+	Rows      []domain.Transaction
+	ListErr   error
 	log       *eventLog
 
 	mu        sync.Mutex
@@ -78,6 +82,10 @@ type FakeRepository struct {
 	ctxErrs   []error
 	deadlines []time.Time
 	ctxValue  any
+
+	listCalls   int
+	listFilters []ListFilter
+	listPages   []Page
 }
 
 func (r *FakeRepository) Save(ctx context.Context, tx domain.Transaction) error {
@@ -97,9 +105,41 @@ func (r *FakeRepository) Save(ctx context.Context, tx domain.Transaction) error 
 	return nil
 }
 
-// List is not used by Execute; T09 gives it behavior.
-func (r *FakeRepository) List(context.Context, ListFilter, Page) ([]domain.Transaction, error) {
-	return nil, nil
+// List behaves like the real repository over Rows: it filters, orders by
+// createdAt DESC, id DESC and applies the page window. It records the filter
+// and page it received, and returns ListErr if set.
+func (r *FakeRepository) List(_ context.Context, f ListFilter, p Page) ([]domain.Transaction, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.listCalls++
+	r.listFilters = append(r.listFilters, f)
+	r.listPages = append(r.listPages, p)
+	if r.ListErr != nil {
+		return nil, r.ListErr
+	}
+
+	var out []domain.Transaction
+	for _, tx := range r.Rows {
+		if (f.AccountID == "" || tx.AccountID() == f.AccountID) &&
+			(f.Status == "" || tx.Status() == f.Status) &&
+			(f.Type == "" || tx.Type() == f.Type) {
+			out = append(out, tx)
+		}
+	}
+	slices.SortFunc(out, func(a, b domain.Transaction) int {
+		if c := b.CreatedAt().Compare(a.CreatedAt()); c != 0 {
+			return c
+		}
+		return strings.Compare(b.ID(), a.ID())
+	})
+	if p.Offset >= len(out) {
+		return nil, nil
+	}
+	out = out[p.Offset:]
+	if len(out) > p.Limit {
+		out = out[:p.Limit]
+	}
+	return out, nil
 }
 
 func (r *FakeRepository) Calls() int {
