@@ -8,6 +8,10 @@ import (
 // ErrInvalidRequest classifies a ValidationError as a format error (HTTP 400).
 var ErrInvalidRequest = errors.New("invalid request")
 
+// ErrBusinessRule classifies a ValidationError as a business-rule violation
+// (HTTP 422): the request is well formed but must not be executed.
+var ErrBusinessRule = errors.New("business rule violation")
+
 // CodeInvalidRequest is the FieldError code of every format error.
 const CodeInvalidRequest = "INVALID_REQUEST"
 
