@@ -14,6 +14,10 @@ import (
 
 const problemContentType = "application/problem+json"
 
+// codeQueryTimeout is the code of the 503 of a GET /transactions query
+// cancelled by its deadline (H-01).
+const codeQueryTimeout = "QUERY_TIMEOUT"
+
 // problem is an RFC 9457 problem detail with the extensions of spec §8.
 type problem struct {
 	Type                  string       `json:"type"`
@@ -84,6 +88,14 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 			p.retryAfter = open.RetryAfter
 		}
 		return p, true
+	case errors.Is(err, application.ErrQueryTimeout):
+		// A read that changed nothing: unlike the provider errors above,
+		// retrying it is always safe (H-01).
+		return problem{
+			Type: "/problems/query-timeout", Title: "Query timeout", Status: http.StatusServiceUnavailable,
+			Detail: "The query did not complete in time. It is safe to retry; narrowing the filters or the page depth makes it cheaper.",
+			Code:   codeQueryTimeout,
+		}, true
 	default:
 		return problem{}, false
 	}

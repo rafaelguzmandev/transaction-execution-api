@@ -69,3 +69,8 @@ func (e *InvalidResponseError) Unwrap() []error {
 	}
 	return []error{ErrProviderInvalidResponse, e.Err}
 }
+
+// ErrQueryTimeout means a GET /transactions query did not finish within
+// ListTimeout and was cancelled (H-01). Retrying is safe: nothing changed.
+// → 503.
+var ErrQueryTimeout = errors.New("query timeout")

@@ -466,3 +466,79 @@ func TestRepository_FR10_ListPaginatesWithOffsetAndLimit(t *testing.T) {
 		t.Fatalf("rows across pages = %v, want %v", seen, all)
 	}
 }
+
+// TestRepository_H01_ListTimeoutCancelsTheQueryOnTheServer guards the
+// cancellation H-01 relies on, with the pool configured as in production:
+// when the use case's deadline expires, pgx closes the connection and sends
+// PostgreSQL a CancelRequest, so the statement stops on the server and the
+// pool slot is free at once, even while the cause of the slowness persists.
+func TestRepository_H01_ListTimeoutCancelsTheQueryOnTheServer(t *testing.T) {
+	resetTable(t)
+	ctx := context.Background()
+
+	// One connection: a slot kept by the cancelled query would block the
+	// next Acquire.
+	cfg := testPool.Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	repo := postgres.NewTransactionRepository(pool)
+	save(t, repo, txSpec{id: uuidN(1)}.build(t))
+
+	// An ACCESS EXCLUSIVE lock makes the SELECT wait deterministically,
+	// standing in for a query that takes longer than its deadline.
+	lock, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback(ctx) })
+	if _, err := lock.Exec(ctx, "LOCK TABLE transactions IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatalf("lock table: %v", err)
+	}
+
+	list := application.NewList(repo, 200*time.Millisecond)
+	if _, err := list.List(ctx, application.ListQuery{}); !errors.Is(err, application.ErrQueryTimeout) {
+		t.Fatalf("List() error = %v, want ErrQueryTimeout", err)
+	}
+
+	// With the lock still held, the SELECT must no longer be waiting on it.
+	waiting := func() int {
+		var n int
+		err := testPool.QueryRow(ctx, `
+SELECT count(*) FROM pg_stat_activity
+WHERE pid <> pg_backend_pid() AND state = 'active'
+  AND query LIKE '%ORDER BY created_at DESC, id DESC%'`).Scan(&n)
+		if err != nil {
+			t.Fatalf("pg_stat_activity: %v", err)
+		}
+		return n
+	}
+	pollCtx, stopPolling := context.WithTimeout(ctx, 2*time.Second)
+	defer stopPolling()
+	for waiting() > 0 {
+		if pollCtx.Err() != nil {
+			t.Fatal("the cancelled SELECT is still running in PostgreSQL, want it cancelled on the server")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// The only slot is free again while the lock is still held.
+	acquireCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := pool.Acquire(acquireCtx)
+	if err != nil {
+		t.Fatalf("Acquire() after the timeout: %v, want the slot back in the pool", err)
+	}
+	conn.Release()
+
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatalf("release lock: %v", err)
+	}
+	res, err := list.List(ctx, application.ListQuery{})
+	if err != nil || len(res.Items) != 1 {
+		t.Fatalf("List() after the lock = %d rows, %v; want 1 row, nil", len(res.Items), err)
+	}
+}

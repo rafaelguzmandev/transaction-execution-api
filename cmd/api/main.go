@@ -115,7 +115,7 @@ func run(ctx context.Context, stopSignals func(), getenv func(string) string, st
 	repo := postgres.NewTransactionRepository(pool)
 	clock := systemClock{}
 	exec := application.NewExecute(gateway, repo, clock, uuidV7Generator{}, domain.DefaultPolicy(), providerDeadline(cfg))
-	list := application.NewList(repo)
+	list := application.NewList(repo, application.ListTimeout)
 
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.HTTPAddr)
 	if err != nil {

@@ -1,9 +1,14 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
@@ -187,5 +192,106 @@ func TestGet_RepositoryErrorIsAGeneric500(t *testing.T) {
 	assertJSON(t, rec.Body.Bytes(), `{"type": "/problems/internal-error", "title": "Internal error", "status": 500}`)
 	if l := s.logLine(t, "request failed"); l["level"] != "ERROR" {
 		t.Errorf("log level = %v, want ERROR", l["level"])
+	}
+}
+
+// H-01: a query cancelled by the use case's deadline is a 503 that tells the
+// client to retry later, not a generic 500 logged as ERROR.
+func TestGet_FR10_H01_QueryTimeoutIs503(t *testing.T) {
+	s := newServer()
+	s.list.err = fmt.Errorf("list transactions: %w: %w", application.ErrQueryTimeout, context.DeadlineExceeded)
+
+	rec := s.get("/transactions?status=REJECTED")
+
+	assertStatus(t, rec, http.StatusServiceUnavailable)
+	assertContentType(t, rec, "application/problem+json")
+	assertJSON(t, rec.Body.Bytes(), `{
+	  "type": "/problems/query-timeout",
+	  "title": "Query timeout",
+	  "status": 503,
+	  "detail": "The query did not complete in time. It is safe to retry; narrowing the filters or the page depth makes it cheaper.",
+	  "code": "QUERY_TIMEOUT"
+	}`)
+	for _, l := range s.logLines(t) {
+		if l["msg"] == "request failed" {
+			t.Errorf("logged %v, want a timeout not to be logged as an unmapped error", l)
+		}
+	}
+	if l := s.logLine(t, "list query timed out"); l["level"] != "WARN" {
+		t.Errorf("log level = %v, want WARN", l["level"])
+	}
+}
+
+// panicRepository fails the test if the use case ever reaches it.
+type panicRepository struct{ t *testing.T }
+
+func (r panicRepository) Save(context.Context, domain.Transaction) error {
+	r.t.Error("Save called")
+	return nil
+}
+
+func (r panicRepository) List(context.Context, application.ListFilter, application.Page) ([]domain.Transaction, error) {
+	r.t.Error("repository List called, want the request rejected before it")
+	return nil, nil
+}
+
+// M-01 / H-01 through the real use case: pages that are too deep or overflow
+// are a 400 on page and never reach the repository (before, page=MaxInt64
+// became a negative OFFSET and PostgreSQL turned it into a 500).
+func TestGet_FR10_M01_H01_DeepOrOverflowingPageIs400(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+	}{
+		{"page MaxInt64", "/transactions?page=9223372036854775807"},
+		{"page MaxInt64, limit 100", "/transactions?page=9223372036854775807&limit=100"},
+		{"page beyond int64", "/transactions?page=99999999999999999999"},
+		{"depth 10100", "/transactions?page=101&limit=100"},
+		{"depth 10020 with default limit", "/transactions?page=501"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &bytes.Buffer{}
+			logger := slog.New(slog.NewJSONHandler(logs, nil))
+			h := New(&fakeExecutor{}, application.NewList(panicRepository{t}, application.ListTimeout),
+				fixedClock{t: challengeCreatedAt}, logger)
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.target, nil))
+
+			assertStatus(t, rec, http.StatusBadRequest)
+			p := decodeProblem(t, rec.Body.Bytes())
+			if p.Type != "/problems/invalid-request" || len(p.Errors) != 1 || p.Errors[0].Field != "page" {
+				t.Errorf("problem = %+v, want one INVALID_REQUEST on page", p)
+			}
+			if strings.Contains(logs.String(), `"level":"ERROR"`) {
+				t.Errorf("logs = %s, want no ERROR for a client error", logs)
+			}
+		})
+	}
+}
+
+// pageRepository returns no rows and records the page it was asked for.
+type pageRepository struct {
+	panicRepository
+	got *application.Page
+}
+
+func (r pageRepository) List(_ context.Context, _ application.ListFilter, p application.Page) ([]domain.Transaction, error) {
+	*r.got = p
+	return nil, nil
+}
+
+func TestGet_FR10_H01_DeepestPageIsAccepted(t *testing.T) {
+	var got application.Page
+	h := New(&fakeExecutor{}, application.NewList(pageRepository{panicRepository{t}, &got}, application.ListTimeout),
+		fixedClock{t: challengeCreatedAt}, nil)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/transactions?page=100&limit=100", nil))
+
+	assertStatus(t, rec, http.StatusOK)
+	if want := (application.Page{Offset: 9_900, Limit: 101}); got != want {
+		t.Errorf("repository page = %+v, want %+v", got, want)
 	}
 }

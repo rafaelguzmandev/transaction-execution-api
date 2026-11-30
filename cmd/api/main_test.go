@@ -81,7 +81,7 @@ func newTestApp(db pinger) *testApp {
 	a := &testApp{provider: newBlockingProvider(), repo: &memRepo{}}
 	logger := slog.New(slog.DiscardHandler)
 	exec := application.NewExecute(a.provider, a.repo, systemClock{}, fixedID{}, domain.DefaultPolicy(), 5*time.Second)
-	list := application.NewList(a.repo)
+	list := application.NewList(a.repo, application.ListTimeout)
 	a.handler = newHandler(exec, list, db, systemClock{}, logger)
 	return a
 }

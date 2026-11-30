@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -83,7 +84,7 @@ func ids(txs []domain.Transaction) []string {
 
 func runList(t *testing.T, repo *FakeRepository, q ListQuery) ListResult {
 	t.Helper()
-	res, err := NewList(repo).List(context.Background(), q)
+	res, err := NewList(repo, ListTimeout).List(context.Background(), q)
 	if err != nil {
 		t.Fatalf("List(%+v) error = %v, want nil", q, err)
 	}
@@ -313,7 +314,7 @@ func TestList_FR10_S16_RejectsInvalidParameters(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &FakeRepository{Rows: mixedRows(t)}
-			_, err := NewList(repo).List(context.Background(), tt.query)
+			_, err := NewList(repo, ListTimeout).List(context.Background(), tt.query)
 			if got := listErrorFields(t, err); !slices.Equal(got, []string{tt.field}) {
 				t.Errorf("fields = %v, want [%s]", got, tt.field)
 			}
@@ -326,7 +327,7 @@ func TestList_FR10_S16_RejectsInvalidParameters(t *testing.T) {
 
 func TestList_FR10_ReportsAllInvalidParameters(t *testing.T) {
 	repo := &FakeRepository{}
-	_, err := NewList(repo).List(context.Background(), ListQuery{
+	_, err := NewList(repo, ListTimeout).List(context.Background(), ListQuery{
 		AccountID: ptr(""),
 		Status:    ptr(domain.Status("FOO")),
 		Type:      ptr(domain.Type("TRANSFER")),
@@ -354,7 +355,7 @@ func TestList_FR10_AcceptsLimitBounds(t *testing.T) {
 }
 
 func TestList_FR10_WrapsRepositoryError(t *testing.T) {
-	_, err := NewList(&FakeRepository{ListErr: errDBDown}).List(context.Background(), ListQuery{})
+	_, err := NewList(&FakeRepository{ListErr: errDBDown}, ListTimeout).List(context.Background(), ListQuery{})
 	if !errors.Is(err, errDBDown) {
 		t.Fatalf("error = %v, want it to wrap %v", err, errDBDown)
 	}
@@ -381,4 +382,151 @@ func listErrorFields(t *testing.T, err error) []string {
 		fields = append(fields, fe.Field)
 	}
 	return fields
+}
+
+// H-01: page × limit is capped at MaxDepth, so no request can make
+// PostgreSQL walk and discard more than MaxDepth rows with OFFSET.
+func TestList_FR10_H01_RejectsPagesBeyondMaxDepth(t *testing.T) {
+	tests := []struct {
+		name  string
+		query ListQuery
+	}{
+		{"limit 100, page 101", ListQuery{Page: ptr(101), Limit: ptr(100)}},
+		{"default limit 20, page 501", ListQuery{Page: ptr(501)}},
+		{"limit 3, page 3334 (10002 rows)", ListQuery{Page: ptr(3334), Limit: ptr(3)}},
+		{"limit 1, page 10001", ListQuery{Page: ptr(10_001), Limit: ptr(1)}},
+		{"huge page", ListQuery{Page: ptr(1_000_000_000)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &FakeRepository{}
+			_, err := NewList(repo, ListTimeout).List(context.Background(), tt.query)
+			if got := listErrorFields(t, err); !slices.Equal(got, []string{"page"}) {
+				t.Errorf("fields = %v, want [page]", got)
+			}
+			if repo.listCalls != 0 {
+				t.Errorf("repository calls = %d, want 0", repo.listCalls)
+			}
+		})
+	}
+}
+
+// M-01: (page-1) × limit used to overflow int64 into a negative OFFSET that
+// PostgreSQL rejected with a 500. The bound is checked by division, so no
+// product is ever computed for an out-of-range page.
+func TestList_FR10_M01_S16_RejectsOverflowingPage(t *testing.T) {
+	for _, limit := range []int{1, 20, 100} {
+		t.Run(fmt.Sprintf("page=MaxInt64,limit=%d", limit), func(t *testing.T) {
+			repo := &FakeRepository{}
+			_, err := NewList(repo, ListTimeout).List(context.Background(),
+				ListQuery{Page: ptr(math.MaxInt64), Limit: ptr(limit)})
+			if got := listErrorFields(t, err); !slices.Equal(got, []string{"page"}) {
+				t.Errorf("fields = %v, want [page]", got)
+			}
+			if repo.listCalls != 0 {
+				t.Errorf("repository calls = %d, want 0", repo.listCalls)
+			}
+		})
+	}
+}
+
+// An invalid limit leaves the depth undefined: only limit is reported.
+func TestList_FR10_H01_InvalidLimitIsReportedAloneWithHugePage(t *testing.T) {
+	_, err := NewList(&FakeRepository{}, ListTimeout).List(context.Background(),
+		ListQuery{Page: ptr(math.MaxInt64), Limit: ptr(0)})
+	if got := listErrorFields(t, err); !slices.Equal(got, []string{"limit"}) {
+		t.Errorf("fields = %v, want [limit]", got)
+	}
+}
+
+func TestList_FR10_H01_AcceptsTheDeepestPage(t *testing.T) {
+	tests := []struct {
+		page, limit int
+		want        Page
+	}{
+		{100, 100, Page{Offset: 9_900, Limit: 101}},
+		{500, 20, Page{Offset: 9_980, Limit: 21}},
+		{3_333, 3, Page{Offset: 9_996, Limit: 4}},
+		{10_000, 1, Page{Offset: 9_999, Limit: 2}},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("page=%d,limit=%d", tt.page, tt.limit), func(t *testing.T) {
+			repo := &FakeRepository{}
+			runList(t, repo, ListQuery{Page: ptr(tt.page), Limit: ptr(tt.limit)})
+			if repo.listPages[0] != tt.want {
+				t.Errorf("repository page = %+v, want %+v", repo.listPages[0], tt.want)
+			}
+		})
+	}
+}
+
+// M-01: invalid UTF-8 in accountId (accountId=%FF) is a 400, not a
+// PostgreSQL encoding error turned into a 500.
+func TestList_FR10_M01_S16_RejectsAccountIDWithInvalidUTF8(t *testing.T) {
+	repo := &FakeRepository{}
+	_, err := NewList(repo, ListTimeout).List(context.Background(), ListQuery{AccountID: ptr("acc\xff")})
+	if got := listErrorFields(t, err); !slices.Equal(got, []string{"accountId"}) {
+		t.Errorf("fields = %v, want [accountId]", got)
+	}
+	if repo.listCalls != 0 {
+		t.Errorf("repository calls = %d, want 0", repo.listCalls)
+	}
+}
+
+// H-01: the query gets its own deadline even when the caller has none (the
+// request context of net/http never has one).
+func TestList_FR10_H01_BoundsTheQueryWithItsOwnTimeout(t *testing.T) {
+	repo := &FakeRepository{}
+	const timeout = 300 * time.Millisecond
+
+	if _, err := NewList(repo, timeout).List(context.Background(), ListQuery{}); err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	dl := repo.listDeadlines[0]
+	if dl.IsZero() {
+		t.Fatal("repository context has no deadline, want one")
+	}
+	// The call took far less than the timeout, so most of it must remain.
+	if left := time.Until(dl); left <= 0 || left > timeout {
+		t.Errorf("time left to the deadline = %v, want in (0, %v]", left, timeout)
+	}
+}
+
+func TestList_FR10_H01_QueryTimeoutIsErrQueryTimeout(t *testing.T) {
+	repo := &FakeRepository{ListBlocks: true}
+
+	_, err := NewList(repo, 20*time.Millisecond).List(context.Background(), ListQuery{})
+
+	if !errors.Is(err, ErrQueryTimeout) {
+		t.Fatalf("error = %v, want ErrQueryTimeout", err)
+	}
+	var ve *domain.ValidationError
+	if errors.As(err, &ve) {
+		t.Errorf("error is a ValidationError, want a technical error")
+	}
+}
+
+// A caller that goes away (client disconnect) cancels the query, but that is
+// not a timeout of ours and must not be reported as one.
+func TestList_FR10_H01_CancelledContextIsNotATimeout(t *testing.T) {
+	repo := &FakeRepository{ListBlocks: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := NewList(repo, ListTimeout).List(ctx, ListQuery{})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want it to wrap context.Canceled", err)
+	}
+	if errors.Is(err, ErrQueryTimeout) {
+		t.Errorf("error = %v, want it not to be ErrQueryTimeout", err)
+	}
+}
+
+// A repository failure unrelated to the deadline stays a plain error.
+func TestList_FR10_H01_RepositoryErrorIsNotATimeout(t *testing.T) {
+	_, err := NewList(&FakeRepository{ListErr: errDBDown}, ListTimeout).List(context.Background(), ListQuery{})
+	if errors.Is(err, ErrQueryTimeout) {
+		t.Errorf("error = %v, want it not to be ErrQueryTimeout", err)
+	}
 }

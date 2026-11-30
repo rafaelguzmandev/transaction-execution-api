@@ -81,6 +81,10 @@ func (h *handler) listTransactions(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.list.List(r.Context(), q)
 	if err != nil {
+		if errors.Is(err, application.ErrQueryTimeout) {
+			// Mapped to a 503, but still worth an operator's attention.
+			h.loggerFor(r.Context()).Warn("list query timed out", "error", err)
+		}
 		h.writeError(w, r, err, domain.Transaction{})
 		return
 	}

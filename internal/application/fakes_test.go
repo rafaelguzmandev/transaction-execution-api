@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -73,7 +75,11 @@ type FakeRepository struct {
 	FailErr   error
 	Rows      []domain.Transaction
 	ListErr   error
-	log       *eventLog
+	// ListBlocks makes List wait until its context ends and return
+	// ctx.Err(), like a query stuck in PostgreSQL that pgx cancels. It
+	// gives up after 5 s so a missing deadline fails instead of hanging.
+	ListBlocks bool
+	log        *eventLog
 
 	mu        sync.Mutex
 	calls     int
@@ -83,9 +89,10 @@ type FakeRepository struct {
 	deadlines []time.Time
 	ctxValue  any
 
-	listCalls   int
-	listFilters []ListFilter
-	listPages   []Page
+	listCalls     int
+	listFilters   []ListFilter
+	listPages     []Page
+	listDeadlines []time.Time
 }
 
 func (r *FakeRepository) Save(ctx context.Context, tx domain.Transaction) error {
@@ -108,12 +115,22 @@ func (r *FakeRepository) Save(ctx context.Context, tx domain.Transaction) error 
 // List behaves like the real repository over Rows: it filters, orders by
 // createdAt DESC, id DESC and applies the page window. It records the filter
 // and page it received, and returns ListErr if set.
-func (r *FakeRepository) List(_ context.Context, f ListFilter, p Page) ([]domain.Transaction, error) {
+func (r *FakeRepository) List(ctx context.Context, f ListFilter, p Page) ([]domain.Transaction, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.listCalls++
 	r.listFilters = append(r.listFilters, f)
 	r.listPages = append(r.listPages, p)
+	dl, _ := ctx.Deadline()
+	r.listDeadlines = append(r.listDeadlines, dl)
+	if r.ListBlocks {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("fake query: %w", ctx.Err())
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("fake query: the context never ended")
+		}
+	}
 	if r.ListErr != nil {
 		return nil, r.ListErr
 	}
