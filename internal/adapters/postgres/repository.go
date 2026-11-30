@@ -118,7 +118,10 @@ func (r *TransactionRepository) List(ctx context.Context, f application.ListFilt
 
 // scanTransaction rebuilds a row through the domain constructor and Mark*
 // methods, so a row is accepted only if it satisfies the same invariants the
-// domain enforces when the transaction is created.
+// domain enforces when the transaction is created. The table's CHECKs cover
+// the outcome invariants but not the request format (lengths, spaces): a row
+// written outside the service that breaks the format fails the page that
+// holds it, a 500 instead of data the domain would never have produced.
 func scanTransaction(row pgx.CollectableRow) (domain.Transaction, error) {
 	var (
 		id, accountID, txType, currency, status string

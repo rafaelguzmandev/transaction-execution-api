@@ -41,6 +41,12 @@ const (
 
 	// migrateTimeout bounds applying the migrations at startup.
 	migrateTimeout = 30 * time.Second
+
+	// dbConnectTimeout bounds opening one database connection when
+	// DATABASE_URL sets no connect_timeout (pgx has none by default). Each
+	// INSERT attempt after the provider call may need a new connection, so
+	// three of them plus their backoffs must fit in SaveDeadline (ADR-0005).
+	dbConnectTimeout = time.Second
 )
 
 func main() {
@@ -132,6 +138,9 @@ func openPool(ctx context.Context, cfg config) (*pgxpool.Pool, error) {
 		return nil, errors.New("DATABASE_URL: invalid PostgreSQL connection string")
 	}
 	poolCfg.MaxConns = cfg.DBMaxConns
+	if poolCfg.ConnConfig.ConnectTimeout == 0 {
+		poolCfg.ConnConfig.ConnectTimeout = dbConnectTimeout
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("open database pool: %w", err)
@@ -159,14 +168,15 @@ func providerDeadline(cfg config) time.Duration {
 }
 
 // newHandler registers every route. /transactions goes to the API, which
-// matches the methods itself; the probes are outside its middleware so that
-// they do not flood the access log.
+// matches the methods itself; the probes are outside its access log so that
+// they do not flood it. Every response, probes and 404s included, still
+// carries an X-Request-Id (E-07).
 func newHandler(exec httpapi.Executor, list httpapi.Lister, db httpapi.Pinger, clock application.Clock, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/transactions", httpapi.New(exec, list, clock, logger))
 	mux.HandleFunc("GET /healthz", httpapi.Liveness)
 	mux.Handle("GET /readyz", httpapi.Readiness(db, readinessTimeout, logger))
-	return mux
+	return httpapi.WithRequestID(mux)
 }
 
 // newServer returns the HTTP server with the timeouts of NFR-04. Request

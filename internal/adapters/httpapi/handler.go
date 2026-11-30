@@ -50,7 +50,7 @@ func New(exec Executor, list Lister, clock application.Clock, logger *slog.Logge
 
 	// Outermost first: the id exists before anything logs, and the access
 	// log sees the 500 written by recover.
-	return withRequestID(withAccessLog(logger, clock, withRecover(logger, mux)))
+	return WithRequestID(withAccessLog(logger, clock, withRecover(logger, mux)))
 }
 
 // createTransaction decodes the body and hands it to the use case. All the

@@ -29,12 +29,16 @@ const (
 // included (ADR-0005). main counts it in the request time budget.
 const SaveDeadline = 5 * time.Second
 
-// Persistence after calling the provider (ADR-0005): up to 2 retries of the
-// INSERT with a short backoff, all inside SaveDeadline.
-const (
-	defaultSaveRetries = 2
-	defaultSaveBackoff = 50 * time.Millisecond
-)
+// defaultSaveBackoffs are the waits before each INSERT retry after calling
+// the provider (ADR-0005): 2 retries, all inside SaveDeadline. They grow
+// because the errors worth retrying (connection refused, a server that is
+// restarting) fail in about a millisecond: with a fixed 50 ms the three
+// attempts were over in ~100 ms. Growing waits spread them over ~0.5 s, which
+// rides out a short blip. A real failover lasts longer than SaveDeadline
+// whatever the backoff, and ends in PERSISTENCE_FAILED (spec §6.4).
+func defaultSaveBackoffs() []time.Duration {
+	return []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
+}
 
 // ExecuteCommand is the input of POST /transactions, already decoded from
 // JSON. Amount and Description are pointers to tell "absent" from zero.
@@ -57,8 +61,11 @@ type Execute struct {
 
 	providerDeadline time.Duration
 	saveDeadline     time.Duration
-	saveRetries      int
-	saveBackoff      time.Duration
+	// saveBackoffs holds one wait per INSERT retry: its length is the
+	// number of retries.
+	saveBackoffs []time.Duration
+	// saveWait is the backoff sleep; a test seam.
+	saveWait func(ctx context.Context, d time.Duration) bool
 }
 
 // NewExecute builds the use case. providerDeadline bounds the whole provider
@@ -80,8 +87,8 @@ func NewExecute(
 		policy:           policy,
 		providerDeadline: providerDeadline,
 		saveDeadline:     SaveDeadline,
-		saveRetries:      defaultSaveRetries,
-		saveBackoff:      defaultSaveBackoff,
+		saveBackoffs:     defaultSaveBackoffs(),
+		saveWait:         wait,
 	}
 }
 
@@ -230,8 +237,9 @@ func applyResult(tx domain.Transaction, res ProviderResult) (domain.Transaction,
 	}
 }
 
-// save persists tx with up to saveRetries retries, all with the same id and
-// inside one saveDeadline, on a context detached from the client (ADR-0005).
+// save persists tx with one retry per saveBackoffs entry, all with the same
+// id and inside one saveDeadline, on a context detached from the client
+// (ADR-0005).
 // It returns the cause of the last failure; Execute wraps it.
 // The repository's Save is idempotent on the id, so a retry after an INSERT
 // that did commit is harmless.
@@ -240,8 +248,8 @@ func (uc *Execute) save(ctx context.Context, tx domain.Transaction) error {
 	defer cancel()
 
 	err := uc.repo.Save(ctx, tx)
-	for retry := 0; err != nil && retry < uc.saveRetries; retry++ {
-		if !wait(ctx, uc.saveBackoff) {
+	for _, backoff := range uc.saveBackoffs {
+		if err == nil || !uc.saveWait(ctx, backoff) {
 			break
 		}
 		err = uc.repo.Save(ctx, tx)

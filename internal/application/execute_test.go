@@ -28,6 +28,8 @@ type harness struct {
 	clock    *fakeClock
 	ids      *fakeIDGenerator
 	uc       *Execute
+	// waits records each backoff Execute asked for between Save attempts.
+	waits []time.Duration
 }
 
 func newHarness(t *testing.T, result ProviderResult, providerErr error) *harness {
@@ -41,8 +43,12 @@ func newHarness(t *testing.T, result ProviderResult, providerErr error) *harness
 		ids:      &fakeIDGenerator{ID: testTxID, log: log},
 	}
 	h.uc = NewExecute(h.provider, h.repo, h.clock, h.ids, domain.DefaultPolicy(), testProviderDeadline)
-	// Tests must not sleep: the backoff value is covered by its own test.
-	h.uc.saveBackoff = 0
+	// Tests must not sleep: the waits are recorded instead and checked by
+	// their own test.
+	h.uc.saveWait = func(ctx context.Context, d time.Duration) bool {
+		h.waits = append(h.waits, d)
+		return ctx.Err() == nil
+	}
 	return h
 }
 
@@ -562,7 +568,7 @@ func TestExecute_NFR02_SaveStopsRetryingWhenItsDeadlinePasses(t *testing.T) {
 	h := newHarness(t, approved(), nil)
 	h.repo.FailTimes, h.repo.FailErr = 100, errDBDown
 	h.uc.saveDeadline = 20 * time.Millisecond
-	h.uc.saveBackoff = 200 * time.Millisecond // longer than the whole budget
+	h.uc.saveWait = wait // the real one: its first backoff outlasts the budget
 
 	tx, err := h.uc.Execute(context.Background(), validCommand(t))
 
@@ -577,12 +583,35 @@ func TestExecute_NFR02_SaveStopsRetryingWhenItsDeadlinePasses(t *testing.T) {
 
 func TestNewExecute_NFR02_PersistenceDefaults(t *testing.T) {
 	uc := NewExecute(&fakeProvider{}, &fakeRepository{}, &fakeClock{}, &fakeIDGenerator{}, domain.DefaultPolicy(), time.Second)
-	if uc.saveDeadline != 5*time.Second || uc.saveRetries != 2 || uc.saveBackoff <= 0 || uc.saveBackoff > 100*time.Millisecond {
-		t.Fatalf("defaults = deadline %v, retries %d, backoff %v; want 5s, 2, short backoff",
-			uc.saveDeadline, uc.saveRetries, uc.saveBackoff)
+	if uc.saveDeadline != 5*time.Second {
+		t.Errorf("saveDeadline = %v, want 5s", uc.saveDeadline)
+	}
+	// ADR-0005: at most 2 retries, all of them inside the deadline.
+	want := []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
+	if !slices.Equal(uc.saveBackoffs, want) {
+		t.Errorf("saveBackoffs = %v, want %v", uc.saveBackoffs, want)
 	}
 	if uc.providerDeadline != time.Second {
 		t.Fatalf("providerDeadline = %v, want 1s", uc.providerDeadline)
+	}
+}
+
+// ADR-0005: an INSERT that fails fast (connection refused, a restarting
+// server) must not burn its 2 retries in ~100 ms. The waits grow, so the
+// attempts cover a short database blip instead of three instants in a row.
+func TestExecute_S13_NFR02_SaveBackoffGrowsBetweenRetries(t *testing.T) {
+	h := newHarness(t, approved(), nil)
+	h.uc.saveBackoffs = []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
+	h.repo.FailTimes, h.repo.FailErr = 100, errDBDown
+
+	_, err := h.uc.Execute(context.Background(), validCommand(t))
+
+	if !errors.Is(err, ErrPersistence) {
+		t.Fatalf("Execute() error = %v, want ErrPersistence", err)
+	}
+	h.assertCalls(t, 1, 3)
+	if want := h.uc.saveBackoffs; !slices.Equal(h.waits, want) {
+		t.Errorf("waits between Save attempts = %v, want %v", h.waits, want)
 	}
 }
 

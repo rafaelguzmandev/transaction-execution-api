@@ -19,10 +19,16 @@ const (
 
 type requestIDKey struct{}
 
-// withRequestID reuses the caller's X-Request-Id when it is safe to log, or
+// WithRequestID reuses the caller's X-Request-Id when it is safe to log, or
 // generates one, and exposes it in the context and the response header.
-func withRequestID(next http.Handler) http.Handler {
+// New applies it to the API, and main to every route (probes and 404s
+// included); when nested, the outer id is kept, so a request has one id.
+func WithRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := r.Context().Value(requestIDKey{}).(string); ok {
+			next.ServeHTTP(w, r)
+			return
+		}
 		id := r.Header.Get(requestIDHeader)
 		if !validRequestID(id) {
 			// 26 random base32 characters (130 bits).

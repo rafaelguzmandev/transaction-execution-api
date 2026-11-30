@@ -288,6 +288,56 @@ func TestNewHandler_NFR03_Routes(t *testing.T) {
 			if rec.Code != tt.want {
 				t.Errorf("%s %s = %d, want %d", tt.method, tt.path, rec.Code, tt.want)
 			}
+			// E-07: every response, probes and 404s included, has an id.
+			if rec.Header().Get("X-Request-Id") == "" {
+				t.Errorf("%s %s has no X-Request-Id", tt.method, tt.path)
+			}
+		})
+	}
+}
+
+// E-07: an incoming id is kept as-is on every route, the API included,
+// where the middleware runs twice (here and inside httpapi.New).
+func TestNewHandler_NFR03_KeepsTheIncomingRequestID(t *testing.T) {
+	for _, path := range []string{"/healthz", "/readyz", "/transactions", "/nope"} {
+		t.Run(path, func(t *testing.T) {
+			app := newTestApp(pinger{})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+			req.Header.Set("X-Request-Id", "req-42")
+			rec := httptest.NewRecorder()
+
+			app.handler.ServeHTTP(rec, req)
+
+			if got := rec.Header().Get("X-Request-Id"); got != "req-42" {
+				t.Errorf("X-Request-Id = %q, want the incoming req-42", got)
+			}
+		})
+	}
+}
+
+// ADR-0005: pgx has no connect timeout by default, so a database that
+// swallows the SYN would spend the whole SaveDeadline on the first INSERT
+// and leave no time to retry. A connect_timeout in DATABASE_URL still wins.
+func TestOpenPool_NFR02_BoundsConnecting(t *testing.T) {
+	tests := []struct {
+		name string
+		dsn  string
+		want time.Duration
+	}{
+		{name: "default", dsn: "postgres://app@127.0.0.1:1/transactions", want: time.Second},
+		{name: "from DATABASE_URL", dsn: "postgres://app@127.0.0.1:1/transactions?connect_timeout=3", want: 3 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The pool connects lazily: nothing listens on port 1.
+			pool, err := openPool(t.Context(), config{DatabaseURL: tt.dsn, DBMaxConns: 2})
+			if err != nil {
+				t.Fatalf("openPool: %v", err)
+			}
+			defer pool.Close()
+			if got := pool.Config().ConnConfig.ConnectTimeout; got != tt.want {
+				t.Errorf("ConnectTimeout = %v, want %v", got, tt.want)
+			}
 		})
 	}
 }

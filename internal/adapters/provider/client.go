@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,9 +151,9 @@ type wireRequest struct {
 	Currency  string       `json:"currency"`
 }
 
-// Execute sends req to the provider. Only a connection error, which proves
-// the request never left, is retried: the provider has no idempotency key,
-// so retrying anything else could move the money twice (ADR-0003).
+// Execute sends req to the provider. Only a dial error, which proves the
+// request never left, is retried: the provider has no idempotency key, so
+// retrying anything else could move the money twice (ADR-0003).
 func (c *Client) Execute(ctx context.Context, req application.ProviderRequest) (application.ProviderResult, error) {
 	res, _, err := c.exchange(ctx, req)
 	return res, err
@@ -175,7 +176,7 @@ func (c *Client) exchange(ctx context.Context, req application.ProviderRequest) 
 
 	for retry := 0; ; retry++ {
 		res, status, err := c.attempt(ctx, body)
-		if err == nil || !errors.Is(err, application.ErrProviderUnavailable) || retry == c.maxRetries {
+		if err == nil || !isDialError(err) || retry == c.maxRetries {
 			return res, status, err
 		}
 		wait := retryBackoff/2 + c.jitter(retryBackoff)
@@ -226,12 +227,19 @@ func (c *Client) attempt(ctx context.Context, body []byte) (application.Provider
 
 // classifyTransportError applies the order of spec §6.3. It matters: a
 // connect timeout is also a timeout, but it proves the request never left.
-//  1. The connection could not be established → unavailable (FAILED, retried).
+//  1. The connection could not be established → unavailable (FAILED). A dial
+//     error is the only one retried. A provider certificate this client
+//     could not verify is FAILED too, since the client aborts the handshake
+//     itself before writing the request, but not retried: it would fail the
+//     same way, and the handshake is not bounded by DialTimeout, which
+//     WorstCase assumes of a retried attempt. Any other TLS failure (an
+//     alert from the server, a handshake that hangs) falls through: with
+//     TLS 1.3 the request may already be written.
 //  2. A timeout once connected → timeout (UNKNOWN).
 //  3. Anything else (reset, EOF, garbage) → invalid response (UNKNOWN).
 func classifyTransportError(err error) error {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
+	var certErr *tls.CertificateVerificationError
+	if isDialError(err) || errors.As(err, &certErr) {
 		return fmt.Errorf("%w: %w", application.ErrProviderUnavailable, err)
 	}
 	var netErr net.Error
@@ -239,6 +247,14 @@ func classifyTransportError(err error) error {
 		return fmt.Errorf("%w: %w", application.ErrProviderTimeout, err)
 	}
 	return &application.InvalidResponseError{Err: err}
+}
+
+// isDialError reports whether err comes from establishing the TCP connection
+// (DNS included): the only error that proves nothing was sent and that a
+// retry may fix.
+func isDialError(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
 
 // wireResponse holds both provider bodies. balance and executedAt are kept

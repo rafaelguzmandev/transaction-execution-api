@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -655,6 +657,59 @@ func TestClient_FR11_S22_P12_ConnectTimeoutIsUnavailableNotTimeout(t *testing.T)
 	}
 	if n := c.dials.Load(); n != 2 {
 		t.Errorf("client dialed %d times, want 2", n)
+	}
+}
+
+// A provider certificate the client cannot verify (unknown authority,
+// expired, wrong host) is rejected by the client inside the TLS handshake,
+// before a single byte of the request is written: certainly never sent, so
+// FAILED like any other connection error, not UNKNOWN.
+func TestClient_FR11_P12_UnverifiableCertificateIsUnavailable(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	// The server logs the handshake the client aborts; keep the output clean.
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv.URL, time.Second, nil)
+
+	_, err := c.Execute(context.Background(), testRequest)
+
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) {
+		t.Fatalf("precondition: want an underlying certificate verification error, got %v", err)
+	}
+	if !errors.Is(err, application.ErrProviderUnavailable) {
+		t.Fatalf("Execute error = %v, want ErrProviderUnavailable", err)
+	}
+	assertOnlySentinel(t, err, application.ErrProviderUnavailable)
+	if n := hits.Load(); n != 0 {
+		t.Errorf("provider handled %d requests, want 0", n)
+	}
+	// Not retried: it would fail the same way, and the handshake before it
+	// is not bounded by DialTimeout, which WorstCase assumes of a retried try.
+	if n := c.dials.Load(); n != 1 {
+		t.Errorf("client dialed %d times, want 1 (no retry)", n)
+	}
+}
+
+// Only the client's own certificate check proves nothing was sent. A
+// handshake that never finishes is a timeout once connected, as uncertain as
+// any other: it stays UNKNOWN and is not retried.
+func TestClient_FR11_P10_TLSHandshakeTimeoutIsUnknown(t *testing.T) {
+	url, accepts := rawServer(t, func(conn net.Conn) {
+		// Read the ClientHello and never answer it.
+		_, _ = io.Copy(io.Discard, conn)
+	})
+	c := newTestClient(t, strings.Replace(url, "http://", "https://", 1), 150*time.Millisecond, nil)
+
+	_, err := c.Execute(context.Background(), testRequest)
+
+	if !errors.Is(err, application.ErrProviderTimeout) {
+		t.Fatalf("Execute error = %v, want ErrProviderTimeout", err)
+	}
+	assertOnlySentinel(t, err, application.ErrProviderTimeout)
+	if n := accepts.Load(); n != 1 {
+		t.Errorf("server accepted %d connections, want 1 (no retry)", n)
 	}
 }
 

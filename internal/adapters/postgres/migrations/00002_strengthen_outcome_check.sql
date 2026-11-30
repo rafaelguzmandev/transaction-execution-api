@@ -1,8 +1,11 @@
 -- M-05: chk_tx_outcome now states exactly the outcome invariants of the
--- domain (Transaction.Mark*), so every row it accepts can be rebuilt by the
--- repository. The original accepted rows the domain rejects (FAILED/UNKNOWN
--- without failure_message, '' as a provider id or code), which made a whole
--- GET page fail, and rows whose extra values the domain silently dropped.
+-- domain (Transaction.Mark*), so no row it accepts is rejected by the
+-- repository for its outcome. The original accepted rows the domain rejects
+-- (FAILED/UNKNOWN without failure_message, '' as a provider id or code),
+-- which made a whole GET page fail, and rows whose extra values the domain
+-- silently dropped. The request format limits (accountId length and spaces,
+-- description length) are not repeated here: only the service writes this
+-- table, and it checks them before every INSERT.
 --
 -- Absent text is NULL, never '': the repository writes '' as NULL. Each
 -- "present" test is IS NOT NULL AND <> '' because a CHECK passes when it

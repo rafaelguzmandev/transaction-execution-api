@@ -43,6 +43,37 @@ func TestRequestID_NFR03_PropagatesAValidIncomingID(t *testing.T) {
 	}
 }
 
+// main wraps the whole mux, probes included, and New wraps the API again: a
+// request must keep the one id the outer layer gave it, in the header and in
+// the context the logs read.
+func TestRequestID_NFR03_NestedMiddlewareKeepsTheOuterID(t *testing.T) {
+	ctxID := func(r *http.Request) string {
+		id, _ := r.Context().Value(requestIDKey{}).(string)
+		return id
+	}
+	var outerID, innerID string
+	inner := WithRequestID(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		innerID = ctxID(r)
+	}))
+	outer := WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outerID = ctxID(r)
+		inner.ServeHTTP(w, r)
+	}))
+	rec := httptest.NewRecorder()
+
+	outer.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil))
+
+	if !generatedRequestID.MatchString(outerID) {
+		t.Fatalf("outer id = %q, want a generated id", outerID)
+	}
+	if innerID != outerID {
+		t.Errorf("inner id = %q, want the outer %q", innerID, outerID)
+	}
+	if got := rec.Header().Get("X-Request-Id"); got != outerID {
+		t.Errorf("X-Request-Id = %q, want the outer %q", got, outerID)
+	}
+}
+
 // An incoming id is copied to logs and headers, so anything that could forge
 // log lines or grow without bound is replaced.
 func TestRequestID_NFR03_ReplacesAnUnsafeIncomingID(t *testing.T) {
