@@ -1,0 +1,343 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
+)
+
+const (
+	// endpointPath is the only provider endpoint (spec §5.3).
+	endpointPath = "provider/v1/execute"
+
+	// dialTimeout bounds establishing the TCP connection. It is fixed and
+	// shorter than the per-attempt timeout, so a provider that cannot be
+	// reached fails as a dial error (safe to retry), not as a timeout.
+	dialTimeout = time.Second
+
+	// maxResponseBytes caps how much of the provider answer is read.
+	maxResponseBytes = 64 << 10
+
+	// retryBackoff is the base wait before the connection retry; the actual
+	// wait is retryBackoff/2 plus a jitter in [0, retryBackoff), ≈ 50 ms.
+	retryBackoff = 50 * time.Millisecond
+)
+
+// Errors for answers that are not a confirmed approval or rejection. They are
+// always wrapped in an *application.InvalidResponseError.
+var (
+	errBodyTooLarge     = fmt.Errorf("response body larger than %d bytes", maxResponseBytes)
+	errUnexpectedStatus = errors.New("unexpected HTTP status")
+	errContradiction    = errors.New("HTTP status contradicts the body status")
+	errUnknownStatus    = errors.New("unknown body status")
+	errIncomplete       = errors.New("incomplete answer")
+)
+
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// Config configures the provider client.
+type Config struct {
+	// BaseURL is the provider base URL, e.g. http://wiremock:8080 (required).
+	BaseURL string
+	// Timeout bounds each attempt, connection included (PROVIDER_TIMEOUT).
+	Timeout time.Duration
+	// MaxRetries is how many times a connection error is retried
+	// (PROVIDER_MAX_RETRIES). No other error is ever retried.
+	MaxRetries int
+	// Logger receives warnings about accepted but imperfect answers.
+	// Nil discards them.
+	Logger *slog.Logger
+}
+
+// Client is the HTTP implementation of application.ProviderGateway. It
+// classifies every answer and transport error with the matrix of spec §6.3.
+type Client struct {
+	http       *http.Client
+	endpoint   string
+	timeout    time.Duration
+	maxRetries int
+	logger     *slog.Logger
+
+	// Test seams: how the client waits before a retry and draws its jitter.
+	sleep  func(ctx context.Context, d time.Duration) error
+	jitter func(limit time.Duration) time.Duration
+}
+
+// NewClient validates cfg and builds a Client that dials with a fixed 1 s
+// connection timeout.
+func NewClient(cfg Config) (*Client, error) {
+	return newClient(cfg, (&net.Dialer{Timeout: dialTimeout}).DialContext)
+}
+
+func newClient(cfg Config, dial dialFunc) (*Client, error) {
+	base, err := url.Parse(cfg.BaseURL)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("provider base URL: %w", err)
+	case base.Scheme != "http" && base.Scheme != "https", base.Host == "":
+		return nil, fmt.Errorf("provider base URL %q must be an absolute http(s) URL", cfg.BaseURL)
+	case base.RawQuery != "" || base.Fragment != "":
+		return nil, fmt.Errorf("provider base URL %q must not have a query or fragment", cfg.BaseURL)
+	case cfg.Timeout <= 0:
+		return nil, errors.New("provider timeout must be positive")
+	case cfg.MaxRetries < 0:
+		return nil, errors.New("provider max retries must not be negative")
+	}
+
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	transport := &http.Transport{
+		// Proxy is left nil on purpose: the provider is called directly, so
+		// a stray HTTP_PROXY cannot change how errors are classified.
+		DialContext:         dial,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 100,
+		IdleConnTimeout:     90 * time.Second,
+	}
+
+	return &Client{
+		http: &http.Client{
+			Transport: transport,
+			// A 302 would turn the POST into a GET; a 3xx is P-09 instead.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		endpoint:   base.JoinPath(endpointPath).String(),
+		timeout:    cfg.Timeout,
+		maxRetries: cfg.MaxRetries,
+		logger:     logger,
+		sleep:      sleepContext,
+		jitter:     randomJitter,
+	}, nil
+}
+
+// wireRequest is the provider request body: exactly these four fields.
+type wireRequest struct {
+	AccountID string       `json:"accountId"`
+	Type      string       `json:"type"`
+	Amount    domain.Money `json:"amount"`
+	Currency  string       `json:"currency"`
+}
+
+// Execute sends req to the provider. Only a connection error, which proves
+// the request never left, is retried: the provider has no idempotency key,
+// so retrying anything else could move the money twice (ADR-0003).
+func (c *Client) Execute(ctx context.Context, req application.ProviderRequest) (application.ProviderResult, error) {
+	body, err := json.Marshal(wireRequest{
+		AccountID: req.AccountID,
+		Type:      string(req.Type),
+		Amount:    req.Amount,
+		Currency:  req.Currency,
+	})
+	if err != nil {
+		// Nothing was sent.
+		return application.ProviderResult{}, fmt.Errorf("%w: encode request: %w", application.ErrProviderUnavailable, err)
+	}
+
+	for retry := 0; ; retry++ {
+		res, err := c.attempt(ctx, body)
+		if err == nil || !errors.Is(err, application.ErrProviderUnavailable) || retry == c.maxRetries {
+			return res, err
+		}
+		wait := retryBackoff/2 + c.jitter(retryBackoff)
+		if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
+			return application.ProviderResult{}, err
+		}
+	}
+}
+
+// attempt performs one HTTP exchange bounded by the per-attempt timeout.
+func (c *Client) attempt(ctx context.Context, body []byte) (application.ProviderResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return application.ProviderResult{}, fmt.Errorf("%w: build request: %w", application.ErrProviderUnavailable, err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return application.ProviderResult{}, classifyTransportError(err)
+	}
+	defer resp.Body.Close()
+
+	// 1xx (only 101 reaches here) and 3xx are never valid: classify them
+	// without reading a body that may never end.
+	if !isSuccess(resp.StatusCode) && !isFailure(resp.StatusCode) {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			Err: fmt.Errorf("%w %d", errUnexpectedStatus, resp.StatusCode),
+		}
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return application.ProviderResult{}, classifyTransportError(err)
+	}
+	if len(raw) > maxResponseBytes {
+		return application.ProviderResult{}, &application.InvalidResponseError{Err: errBodyTooLarge}
+	}
+	return c.interpret(resp.StatusCode, raw)
+}
+
+// classifyTransportError applies the order of spec §6.3. It matters: a
+// connect timeout is also a timeout, but it proves the request never left.
+//  1. The connection could not be established → unavailable (FAILED, retried).
+//  2. A timeout once connected → timeout (UNKNOWN).
+//  3. Anything else (reset, EOF, garbage) → invalid response (UNKNOWN).
+func classifyTransportError(err error) error {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return fmt.Errorf("%w: %w", application.ErrProviderUnavailable, err)
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Errorf("%w: %w", application.ErrProviderTimeout, err)
+	}
+	return &application.InvalidResponseError{Err: err}
+}
+
+// wireResponse holds both provider bodies. balance and executedAt are kept
+// raw so a bad value in them does not hide the transactionId (logged for
+// reconciliation, spec §6.3). Unknown fields are ignored on purpose: the
+// provider may add fields without breaking us.
+type wireResponse struct {
+	Status        string          `json:"status"`
+	TransactionID string          `json:"transactionId"`
+	Balance       json.RawMessage `json:"balance"`
+	ExecutedAt    json.RawMessage `json:"executedAt"`
+	Code          string          `json:"code"`
+	Message       string          `json:"message"`
+}
+
+const (
+	statusApproved = "APPROVED"
+	statusRejected = "REJECTED"
+)
+
+// interpret turns a 2xx/4xx/5xx answer into a result or an invalid-response
+// error (spec §6.2, rows P-01…P-08).
+func (c *Client) interpret(code int, raw []byte) (application.ProviderResult, error) {
+	var body wireResponse
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return application.ProviderResult{}, &application.InvalidResponseError{Err: fmt.Errorf("decode body: %w", err)}
+	}
+
+	switch {
+	case body.Status == statusApproved && isSuccess(code):
+		return c.approval(body)
+	case body.Status == statusRejected && isFailure(code):
+		return rejection(body)
+	case body.Status == statusApproved, body.Status == statusRejected:
+		// P-03 (2xx + REJECTED) and P-07 (4xx/5xx + APPROVED).
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			ProviderTransactionID: body.TransactionID,
+			Err:                   fmt.Errorf("%w: HTTP %d with %s", errContradiction, code, body.Status),
+		}
+	default:
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			Err: fmt.Errorf("%w %q with HTTP %d", errUnknownStatus, body.Status, code),
+		}
+	}
+}
+
+// approval validates an APPROVED body (P-01/P-02). executedAt is optional:
+// the approval is already confirmed, so a bad value only logs a warning.
+func (c *Client) approval(body wireResponse) (application.ProviderResult, error) {
+	if body.TransactionID == "" {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			Err: fmt.Errorf("%w: approval without transactionId", errIncomplete),
+		}
+	}
+	var balance domain.Money
+	if len(body.Balance) == 0 {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			ProviderTransactionID: body.TransactionID,
+			Err:                   fmt.Errorf("%w: approval without balance", errIncomplete),
+		}
+	}
+	if err := balance.UnmarshalJSON(body.Balance); err != nil {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			ProviderTransactionID: body.TransactionID,
+			Err:                   fmt.Errorf("balance: %w", err),
+		}
+	}
+
+	executedAt, ok := parseExecutedAt(body.ExecutedAt)
+	if !ok {
+		c.logger.Warn("provider approval without a valid executedAt; storing null",
+			slog.String("provider_transaction_id", body.TransactionID))
+	}
+	return application.ProviderResult{
+		Outcome:       application.OutcomeApproved,
+		TransactionID: body.TransactionID,
+		Balance:       balance,
+		ExecutedAt:    executedAt,
+	}, nil
+}
+
+// rejection validates a REJECTED body (P-05/P-06/P-08). The code is opaque.
+func rejection(body wireResponse) (application.ProviderResult, error) {
+	if body.Code == "" {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			Err: fmt.Errorf("%w: rejection without code", errIncomplete),
+		}
+	}
+	return application.ProviderResult{
+		Outcome: application.OutcomeRejected,
+		Code:    body.Code,
+		Message: body.Message,
+	}, nil
+}
+
+// parseExecutedAt reads an RFC 3339 string as UTC. ok is false when it is
+// missing, null, not a string or not RFC 3339.
+func parseExecutedAt(raw json.RawMessage) (time.Time, bool) {
+	var s string
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil || s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+func isSuccess(code int) bool { return code >= 200 && code <= 299 }
+
+func isFailure(code int) bool { return code >= 400 && code <= 599 }
+
+// sleepContext waits d or until ctx ends, whichever comes first.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// randomJitter returns a random duration in [0, limit).
+func randomJitter(limit time.Duration) time.Duration {
+	return rand.N(limit) //nolint:gosec // G404: jitter only spreads retries; it needs no cryptographic randomness.
+}
