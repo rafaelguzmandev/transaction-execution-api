@@ -16,7 +16,7 @@ FUZZTIME      ?= 30s
 
 .DEFAULT_GOAL := help
 
-.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -47,6 +47,9 @@ lint: $(GOLANGCI_LINT) ## Run golangci-lint (includes the goimports check)
 
 test: ## Run unit tests with the race detector (no Docker)
 	go test -race -count=1 ./...
+
+test-integration: ## Run integration tests against a real PostgreSQL (testcontainers; needs Docker)
+	go test -race -count=1 -tags integration ./...
 
 cover: ## Run unit tests with coverage and print the per-function summary
 	go test -race -count=1 -covermode=atomic -coverprofile=$(COVER_PROFILE) ./...
