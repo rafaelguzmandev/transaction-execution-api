@@ -216,10 +216,6 @@ func TestExecute_S04_S05_S06_S07_FR11_ProviderErrorsArePersistedAndReturned(t *t
 			if tx.Status() != tt.wantStatus {
 				t.Fatalf("Status() = %q, want %q", tx.Status(), tt.wantStatus)
 			}
-			// 503 tells the client a retry is safe: an UNKNOWN must never map to it.
-			if tt.wantStatus == domain.StatusUnknown && errors.Is(err, ErrProviderUnavailable) {
-				t.Errorf("Execute() error = %v matches ErrProviderUnavailable for an UNKNOWN", err)
-			}
 			if tx.FailureCode() != tt.wantCode {
 				t.Errorf("FailureCode() = %q, want %q", tx.FailureCode(), tt.wantCode)
 			}

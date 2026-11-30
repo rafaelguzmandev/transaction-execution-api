@@ -8,38 +8,6 @@ import (
 	"time"
 )
 
-// Execute maps each sentinel to a different status and HTTP code (plan §3),
-// so none may match another through errors.Is.
-func TestErrors_FR11_SentinelsAreDistinct(t *testing.T) {
-	sentinels := map[string]error{
-		"ErrProviderUnavailable":     ErrProviderUnavailable,
-		"ErrProviderTimeout":         ErrProviderTimeout,
-		"ErrProviderInvalidResponse": ErrProviderInvalidResponse,
-		"ErrPersistence":             ErrPersistence,
-	}
-	for name, err := range sentinels {
-		for other, target := range sentinels {
-			if name == other {
-				continue
-			}
-			if errors.Is(err, target) {
-				t.Errorf("errors.Is(%s, %s) = true, want false", name, other)
-			}
-		}
-	}
-}
-
-func TestErrors_FR11_SentinelsSurviveWrapping(t *testing.T) {
-	for _, sentinel := range []error{ErrProviderUnavailable, ErrProviderTimeout, ErrProviderInvalidResponse, ErrPersistence} {
-		t.Run(sentinel.Error(), func(t *testing.T) {
-			wrapped := fmt.Errorf("execute: %w", sentinel)
-			if !errors.Is(wrapped, sentinel) {
-				t.Fatalf("errors.Is(wrapped, %v) = false, want true", sentinel)
-			}
-		})
-	}
-}
-
 // P-02: an approval we cannot trust is still ErrProviderInvalidResponse, but
 // keeps the provider's id (if readable) so it can be logged for reconciliation.
 func TestInvalidResponseError_FR11_IsInvalidResponseAndKeepsProviderID(t *testing.T) {

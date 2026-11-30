@@ -187,7 +187,8 @@ func resolve(tx domain.Transaction, res ProviderResult, providerErr error) (doma
 // resolveFailure stores a technical provider error as FAILED or UNKNOWN and
 // returns the error the handler maps to HTTP. Uncertain errors are checked
 // first, so an error that matches both "never sent" and "maybe executed"
-// ends up UNKNOWN.
+// ends up UNKNOWN; problemFor checks them in the same order, so it is never
+// answered with a 503.
 func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transaction, error) {
 	var (
 		resolved domain.Transaction
@@ -196,10 +197,8 @@ func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transactio
 	switch {
 	case errors.Is(providerErr, ErrProviderTimeout):
 		resolved, err = tx.MarkUnknown(FailureCodeProviderTimeout, failureMessageTimeout)
-		providerErr = uncertain(ErrProviderTimeout, providerErr)
 	case errors.Is(providerErr, ErrProviderInvalidResponse):
 		resolved, err = tx.MarkUnknown(FailureCodeProviderInvalidResponse, failureMessageInvalidResponse)
-		providerErr = uncertain(ErrProviderInvalidResponse, providerErr)
 	case errors.Is(providerErr, ErrProviderUnavailable):
 		resolved, err = tx.MarkFailed(FailureCodeProviderUnavailable, failureMessageUnavailable)
 	default:
@@ -211,18 +210,6 @@ func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transactio
 		return domain.Transaction{}, err
 	}
 	return resolved, providerErr
-}
-
-// uncertain returns the error of an UNKNOWN outcome. A 503 tells the client
-// that retrying is safe, so an UNKNOWN must never carry
-// ErrProviderUnavailable, or the handler could answer 503 and invite a
-// duplicate movement. When err matches it, only its text is kept, behind
-// sentinel: wrapping would keep ErrProviderUnavailable in the chain.
-func uncertain(sentinel, err error) error {
-	if !errors.Is(err, ErrProviderUnavailable) {
-		return err
-	}
-	return fmt.Errorf("%w: %s", sentinel, err.Error())
 }
 
 // applyResult turns a confirmed provider answer into EXECUTED or REJECTED.

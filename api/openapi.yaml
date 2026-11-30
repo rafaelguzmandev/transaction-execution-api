@@ -1,0 +1,539 @@
+openapi: 3.1.0
+info:
+  title: Transaction Execution API
+  version: 1.0.0
+  description: |
+    API REST que ejecuta transacciones financieras (CREDIT / DEBIT) contra un proveedor externo,
+    persiste el resultado y permite consultarlas.
+
+    **Reglas de negocio** (se evalúan antes de llamar al proveedor):
+    - `amount` debe ser **mayor a 1.00**.
+    - `DEBIT` no puede exceder **10,000.00** por operación. `CREDIT` no tiene límite.
+    - Solo se acepta la moneda **MXN**.
+
+    **Correlación:** todas las respuestas llevan la cabecera `X-Request-Id`. Si el cliente envía una
+    válida (1–128 caracteres `[A-Za-z0-9._-]`) se reutiliza; si no, se genera una. Extensión.
+
+    **Estados** (ver `docs/spec.md` §6):
+    - `EXECUTED`: el proveedor confirmó la aprobación.
+    - `REJECTED`: el proveedor confirmó el rechazo (HTTP 4xx o 5xx con cuerpo `REJECTED` válido).
+    - `FAILED`: la petición no llegó al proveedor (sin conexión tras el reintento seguro, o circuit breaker abierto). Extensión.
+    - `UNKNOWN`: no se puede saber si el proveedor ejecutó (timeout tras conectar, corte, respuesta inválida o contradictoria).
+      **No debe reintentarse automáticamente**; requiere conciliación. Extensión.
+servers:
+  - url: http://localhost:8080
+    description: Local (docker compose)
+tags:
+  - name: Transactions
+  - name: Operations
+
+paths:
+  /transactions:
+    post:
+      tags: [Transactions]
+      operationId: executeTransaction
+      summary: Ejecutar una transacción
+      description: |
+        Valida el request, aplica las reglas de negocio, llama al proveedor externo,
+        persiste el resultado y retorna la transacción con su estado.
+
+        Un rechazo del proveedor (`REJECTED`) **no es un error del servicio**: la transacción
+        se crea y se responde **201** con `status=REJECTED`.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTransactionRequest'
+            examples:
+              credit:
+                summary: Crédito
+                value:
+                  accountId: acc-123456
+                  type: CREDIT
+                  amount: 1500.00
+                  currency: MXN
+                  description: Transferencia recibida
+              debit:
+                summary: Débito
+                value:
+                  accountId: acc-123456
+                  type: DEBIT
+                  amount: 250.50
+                  currency: MXN
+                  description: Pago de servicio
+      responses:
+        '201':
+          description: Transacción creada con un resultado confirmado por el proveedor (`EXECUTED` o `REJECTED`).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transaction'
+              examples:
+                executed:
+                  summary: Aprobada por el proveedor
+                  value:
+                    id: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b90
+                    accountId: acc-123456
+                    type: CREDIT
+                    amount: 1500.00
+                    currency: MXN
+                    description: Transferencia recibida
+                    status: EXECUTED
+                    providerTransactionId: txn-789
+                    balanceAfter: 5500.00
+                    createdAt: '2025-03-15T10:30:00Z'
+                rejected:
+                  summary: Rechazada por el proveedor
+                  value:
+                    id: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b91
+                    accountId: acc-insufficient-funds
+                    type: DEBIT
+                    amount: 9000.00
+                    currency: MXN
+                    description: null
+                    status: REJECTED
+                    providerTransactionId: null
+                    balanceAfter: null
+                    failureCode: INSUFFICIENT_FUNDS
+                    failureMessage: The account does not have enough balance to complete the transaction
+                    createdAt: '2025-03-15T10:31:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/ProviderInvalidResponse'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        '504':
+          $ref: '#/components/responses/ProviderTimeout'
+    get:
+      tags: [Transactions]
+      operationId: listTransactions
+      summary: Consultar transacciones
+      description: |
+        Lista las transacciones almacenadas, ordenadas por `createdAt` descendente (desempate por `id`).
+        Los filtros son opcionales y combinables. La paginación no calcula el total
+        (`hasNext` indica si existe una página siguiente).
+
+        **Profundidad máxima:** `page × limit ≤ 10000`; solo se pueden recorrer las primeras 10,000 filas
+        de cada listado (con `limit=100`, hasta `page=100`; con el `limit` por defecto, hasta `page=500`).
+        Una página más profunda responde 400. Cada consulta tiene un timeout de 2 s; si lo supera, responde 503.
+
+        **Parámetros desconocidos:** se ignoran. Los nombres distinguen mayúsculas, así que
+        `account_id` o `accountid` no filtran. Un parámetro conocido repetido responde 400.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: accountId
+          in: query
+          schema: { $ref: '#/components/schemas/AccountId' }
+          description: Igualdad exacta. Mismo formato que en `POST`; presente pero vacío → 400.
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/TransactionStatus' }
+          description: Por ejemplo, `UNKNOWN` lista las transacciones pendientes de conciliación.
+        - name: type
+          in: query
+          schema: { $ref: '#/components/schemas/TransactionType' }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10000, default: 1 }
+          description: |
+            Además, `page × limit ≤ 10000` (por ejemplo, `page=101&limit=100` → 400). El `maximum` es el
+            caso `limit=1`.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Página de transacciones.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/QueryTimeout'
+
+  /healthz:
+    get:
+      tags: [Operations]
+      operationId: liveness
+      summary: Liveness
+      description: El proceso está vivo (no consulta dependencias).
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+
+  /readyz:
+    get:
+      tags: [Operations]
+      operationId: readiness
+      summary: Readiness
+      description: El servicio puede atender tráfico (verifica la conexión a la base de datos).
+      responses:
+        '200':
+          description: Listo
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+        '503':
+          description: No listo
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+
+components:
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: |
+        Identificador de correlación opcional. Si es válido se devuelve igual en la respuesta y aparece
+        como `request_id` en los logs; si no lo es (o falta), el servicio genera uno.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._-]+$'
+
+  headers:
+    RequestId:
+      description: Identificador de correlación del request (el del cliente si era válido, o uno generado).
+      schema:
+        type: string
+        examples: [GXGGNX6FV7N4IQ2H3MKOBK4J3K]
+
+  schemas:
+    AccountId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[^\s\p{Cc}]([^\p{Cc}]*[^\s\p{Cc}])?$'
+      description: 1–64 caracteres, sin espacios al inicio ni al final (no se recorta) y sin caracteres de control (C0, DEL, C1).
+      examples: [acc-123456]
+
+    TransactionType:
+      type: string
+      enum: [CREDIT, DEBIT]
+
+    TransactionStatus:
+      type: string
+      enum: [EXECUTED, REJECTED, FAILED, UNKNOWN]
+      description: |
+        - `EXECUTED`: el proveedor confirmó la aprobación. Se movió dinero.
+        - `REJECTED`: el proveedor confirmó el rechazo (4xx o 5xx con cuerpo `REJECTED` válido). No se movió dinero.
+        - `FAILED`: la petición no llegó al proveedor. No se movió dinero; reintentar es seguro. Extensión sobre el reto.
+        - `UNKNOWN`: no se puede saber si el proveedor ejecutó. No reintentar automáticamente; requiere conciliación. Extensión sobre el reto.
+
+    CreateTransactionRequest:
+      type: object
+      additionalProperties: false
+      required: [accountId, type, amount, currency]
+      properties:
+        accountId:
+          $ref: '#/components/schemas/AccountId'
+        type:
+          $ref: '#/components/schemas/TransactionType'
+        amount:
+          type: number
+          description: Número JSON sin exponente y con máximo 2 decimales (`10.000` es inválido). Las reglas de negocio exigen `amount > 1.00`.
+          examples: [1500.00]
+        currency:
+          type: string
+          minLength: 1
+          description: Solo se acepta `MXN` (sensible a mayúsculas).
+          examples: [MXN]
+        description:
+          type: string
+          maxLength: 255
+          pattern: '^[^\x00]*$'
+          description: Máximo 255 caracteres (runas Unicode), sin NUL. Se permiten saltos de línea y tabuladores.
+          examples: [Transferencia recibida]
+
+    Transaction:
+      type: object
+      required: [id, accountId, type, amount, currency, description, status, providerTransactionId, balanceAfter, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+        type:
+          $ref: '#/components/schemas/TransactionType'
+        amount:
+          type: number
+          examples: [1500.00]
+        currency:
+          type: string
+          examples: [MXN]
+        description:
+          type: [string, 'null']
+          description: '`null` si no se envió.'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        providerTransactionId:
+          type: [string, 'null']
+          description: ID de la transacción en el proveedor. Solo en `EXECUTED`; `null` en los demás estados.
+        balanceAfter:
+          type: [number, 'null']
+          description: Saldo actualizado que retorna el proveedor. Solo en `EXECUTED`; `null` en los demás estados.
+        failureCode:
+          type: string
+          description: |
+            Solo presente cuando `status` no es `EXECUTED` (extensión sobre el reto).
+            - `REJECTED`: el `code` del proveedor (string opaco).
+            - `FAILED`: `PROVIDER_UNAVAILABLE`.
+            - `UNKNOWN`: `PROVIDER_TIMEOUT` o `PROVIDER_INVALID_RESPONSE`.
+        failureMessage:
+          type: string
+          description: Presente en `FAILED` y `UNKNOWN`, y en `REJECTED` si el proveedor envió `message` (extensión sobre el reto).
+        createdAt:
+          type: string
+          format: date-time
+
+    TransactionPage:
+      type: object
+      required: [data, page, limit, hasNext]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transaction'
+        page:
+          type: integer
+          minimum: 1
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        hasNext:
+          type: boolean
+
+    FieldError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [INVALID_REQUEST, AMOUNT_BELOW_MINIMUM, DEBIT_LIMIT_EXCEEDED, UNSUPPORTED_CURRENCY]
+        field:
+          type: string
+          examples: [amount]
+        message:
+          type: string
+
+    Problem:
+      type: object
+      description: Error en formato RFC 9457 (`application/problem+json`).
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          examples: [/problems/business-rule-violation]
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+          enum: [PROVIDER_TIMEOUT, PROVIDER_UNAVAILABLE, PROVIDER_INVALID_RESPONSE, PERSISTENCE_FAILED, QUERY_TIMEOUT]
+          description: Código del fallo técnico (502/503/504 y 500 `PERSISTENCE_FAILED` del `POST`; 503 `QUERY_TIMEOUT` del `GET`).
+        transactionId:
+          type: string
+          format: uuid
+          description: |
+            ID de la transacción. En 502/503/504 es la fila `UNKNOWN` o `FAILED` persistida;
+            en 500 `PERSISTENCE_FAILED` es el ID asignado a la transacción que no se pudo guardar.
+        transactionStatus:
+          $ref: '#/components/schemas/TransactionStatus'
+          description: Solo en 500 `PERSISTENCE_FAILED`. Estado determinado y no persistido.
+        providerTransactionId:
+          type: string
+          description: Solo en 500 `PERSISTENCE_FAILED` cuando `transactionStatus=EXECUTED`. Indica que la ejecución fue confirmada por el proveedor.
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+
+  responses:
+    BadRequest:
+      description: |
+        Request con formato inválido: JSON malformado, UTF-8 inválido, campo faltante, desconocido o repetido,
+        tipo o valor inválido, body de más de 1 MiB, o parámetros de consulta inválidos o repetidos. No se guarda nada.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/invalid-request
+            title: Invalid request
+            status: 400
+            detail: The request is malformed or contains invalid fields.
+            errors:
+              - code: INVALID_REQUEST
+                field: type
+                message: type must be one of CREDIT, DEBIT
+    BusinessRuleViolation:
+      description: |
+        El request es válido pero incumple una o más reglas de negocio. **No se llamó al proveedor y no se persistió nada.**
+        Se listan todas las violaciones.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/business-rule-violation
+            title: Business rule violation
+            status: 422
+            detail: The transaction does not satisfy one or more business rules.
+            errors:
+              - code: AMOUNT_BELOW_MINIMUM
+                field: amount
+                message: amount must be greater than 1.00
+              - code: UNSUPPORTED_CURRENCY
+                field: currency
+                message: only MXN is supported
+    InternalError:
+      description: |
+        Error interno. Si ocurre después de llamar al proveedor y no se pudo guardar el resultado, el cuerpo trae
+        `code: PERSISTENCE_FAILED`, `transactionId`, `transactionStatus` y, si el proveedor aprobó, `providerTransactionId`.
+        El `detail` indica si la ejecución fue confirmada o es incierta. **Si `transactionStatus` es `EXECUTED` o `UNKNOWN`,
+        el cliente no debe repetir la transacción automáticamente.** Cualquier otro 500 es genérico.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            persistenceFailedExecuted:
+              summary: El proveedor confirmó la ejecución pero no se pudo guardar
+              value:
+                type: /problems/persistence-failed
+                title: Transaction could not be recorded
+                status: 500
+                detail: The provider confirmed the execution, but the transaction could not be recorded locally. Do not retry it; it will be reconciled using transactionId and providerTransactionId.
+                code: PERSISTENCE_FAILED
+                transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b95
+                transactionStatus: EXECUTED
+                providerTransactionId: txn-789
+            persistenceFailedUnknown:
+              summary: Resultado incierto que no se pudo guardar
+              value:
+                type: /problems/persistence-failed
+                title: Transaction could not be recorded
+                status: 500
+                detail: The transaction could not be recorded locally and the provider may have executed it. Do not retry it automatically; it requires reconciliation using transactionId.
+                code: PERSISTENCE_FAILED
+                transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b96
+                transactionStatus: UNKNOWN
+            generic:
+              summary: Error interno genérico
+              value:
+                type: /problems/internal-error
+                title: Internal error
+                status: 500
+    ProviderInvalidResponse:
+      description: |
+        El proveedor respondió algo ininterpretable o contradictorio, o cortó la conexión tras recibir la petición.
+        **Resultado incierto:** la transacción se persiste como `UNKNOWN`. No reintentar automáticamente.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/provider-invalid-response
+            title: Provider returned an invalid response
+            status: 502
+            detail: The provider outcome is unknown. Do not retry automatically; the transaction requires reconciliation.
+            code: PROVIDER_INVALID_RESPONSE
+            transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b92
+    ProviderUnavailable:
+      description: |
+        No se pudo establecer la conexión con el proveedor tras el reintento seguro, o el circuit breaker está abierto.
+        La petición no llegó al proveedor: la transacción se persiste como `FAILED` y reintentar es seguro.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+        Retry-After:
+          description: Segundos sugeridos antes de reintentar (solo cuando el circuit breaker está abierto).
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/provider-unavailable
+            title: Provider unavailable
+            status: 503
+            detail: The provider could not be reached; the transaction was not executed.
+            code: PROVIDER_UNAVAILABLE
+            transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b93
+    ProviderTimeout:
+      description: |
+        El proveedor no respondió a tiempo después de recibir la petición. **Resultado incierto:** la transacción se persiste
+        como `UNKNOWN` y **no se reintenta**.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/provider-timeout
+            title: Provider timeout
+            status: 504
+            detail: The provider did not respond in time and may have executed the transaction. Do not retry automatically; it requires reconciliation.
+            code: PROVIDER_TIMEOUT
+            transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b94
+    QueryTimeout:
+      description: |
+        La consulta de `GET /transactions` superó su timeout (2 s) y se canceló en PostgreSQL.
+        No cambió nada: reintentar es seguro. Filtros más selectivos o páginas menos profundas la abaratan.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/query-timeout
+            title: Query timeout
+            status: 503
+            detail: The query did not complete in time. It is safe to retry; narrowing the filters or the page depth makes it cheaper.
+            code: QUERY_TIMEOUT

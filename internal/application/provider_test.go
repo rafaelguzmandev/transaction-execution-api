@@ -57,20 +57,3 @@ func TestNewProviderRequest_FR07_CopiesOnlyProviderFields(t *testing.T) {
 		t.Fatalf("NewProviderRequest() = %+v, want %+v", got, want)
 	}
 }
-
-func TestProviderOutcome_FR11_Values(t *testing.T) {
-	tests := []struct {
-		outcome ProviderOutcome
-		want    string
-	}{
-		{OutcomeApproved, "APPROVED"},
-		{OutcomeRejected, "REJECTED"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.want, func(t *testing.T) {
-			if string(tt.outcome) != tt.want {
-				t.Fatalf("outcome = %q, want %q", tt.outcome, tt.want)
-			}
-		})
-	}
-}

@@ -197,7 +197,12 @@ func TestLogs_P02_InvalidApprovalLogsTheProviderIDAtError(t *testing.T) {
 func TestLogs_S13_PersistenceFailureIsLoggedForReconciliation(t *testing.T) {
 	s := newServer()
 	s.exec.tx = executedTx(t)
-	s.exec.err = fmt.Errorf("%w: transaction uuid-generado: %w", application.ErrPersistence, errors.New("pq: down"))
+	// Shaped like the use case's return (plan §3): it carries the provider id.
+	s.exec.err = &application.PersistenceError{
+		TransactionID:         "uuid-generado",
+		ProviderTransactionID: "txn-789",
+		Err:                   errors.New("pq: down"),
+	}
 
 	s.post(challengeRequest)
 
