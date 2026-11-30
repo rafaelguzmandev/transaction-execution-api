@@ -29,13 +29,9 @@ const (
 // included. main counts it in the request time budget.
 const SaveDeadline = 5 * time.Second
 
-// defaultSaveBackoffs are the waits before each INSERT retry after calling
-// the provider: 2 retries, all inside SaveDeadline. They grow
-// because the errors worth retrying (connection refused, a server that is
-// restarting) fail in about a millisecond: with a fixed 50 ms the three
-// attempts were over in ~100 ms. Growing waits spread them over ~0.5 s, which
-// rides out a short blip. A real failover lasts longer than SaveDeadline
-// whatever the backoff, and ends in PERSISTENCE_FAILED (spec §6.4).
+// defaultSaveBackoffs are the waits before each of the 2 INSERT retries.
+// They grow so the attempts span ~0.5 s and ride out a short database blip;
+// a real failover outlasts SaveDeadline and ends in PERSISTENCE_FAILED.
 func defaultSaveBackoffs() []time.Duration {
 	return []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
 }

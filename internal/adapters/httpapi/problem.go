@@ -29,6 +29,9 @@ type problem struct {
 	TransactionStatus     string       `json:"transactionStatus,omitempty"`
 	ProviderTransactionID string       `json:"providerTransactionId,omitempty"`
 	Errors                []fieldError `json:"errors,omitempty"`
+	// Transaction is the persisted FAILED or UNKNOWN transaction of a
+	// 502/503/504, so the client gets it with its status like on a 201.
+	Transaction *transactionResponse `json:"transaction,omitempty"`
 
 	// retryAfter becomes the Retry-After header, not part of the body.
 	retryAfter time.Duration
@@ -69,18 +72,21 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 			Type: "/problems/provider-timeout", Title: "Provider timeout", Status: http.StatusGatewayTimeout,
 			Detail: "The provider did not respond in time and may have executed the transaction. Do not retry automatically; it requires reconciliation.",
 			Code:   application.FailureCodeProviderTimeout, TransactionID: tx.ID(),
+			Transaction: persistedTransaction(tx),
 		}, true
 	case errors.Is(err, application.ErrProviderInvalidResponse):
 		return problem{
 			Type: "/problems/provider-invalid-response", Title: "Provider returned an invalid response", Status: http.StatusBadGateway,
 			Detail: "The provider outcome is unknown. Do not retry automatically; the transaction requires reconciliation.",
 			Code:   application.FailureCodeProviderInvalidResponse, TransactionID: tx.ID(),
+			Transaction: persistedTransaction(tx),
 		}, true
 	case errors.Is(err, application.ErrProviderUnavailable):
 		p := problem{
 			Type: "/problems/provider-unavailable", Title: "Provider unavailable", Status: http.StatusServiceUnavailable,
 			Detail: "The provider could not be reached; the transaction was not executed.",
 			Code:   application.FailureCodeProviderUnavailable, TransactionID: tx.ID(),
+			Transaction: persistedTransaction(tx),
 		}
 		// P-13: only an open breaker knows when it is worth trying again.
 		var open *application.CircuitOpenError
@@ -99,6 +105,16 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 	default:
 		return problem{}, false
 	}
+}
+
+// persistedTransaction is the body of tx for a provider-error problem, or
+// nil if the use case returned no resolved transaction.
+func persistedTransaction(tx domain.Transaction) *transactionResponse {
+	if !tx.IsResolved() {
+		return nil
+	}
+	res := newTransactionResponse(tx)
+	return &res
 }
 
 func validationProblem(verr *domain.ValidationError) problem {

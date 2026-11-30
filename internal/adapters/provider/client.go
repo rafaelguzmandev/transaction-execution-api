@@ -3,16 +3,18 @@ package provider
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -227,19 +229,13 @@ func (c *Client) attempt(ctx context.Context, body []byte) (application.Provider
 
 // classifyTransportError applies the order of spec §6.3. It matters: a
 // connect timeout is also a timeout, but it proves the request never left.
-//  1. The connection could not be established → unavailable (FAILED). A dial
-//     error is the only one retried. A provider certificate this client
-//     could not verify is FAILED too, since the client aborts the handshake
-//     itself before writing the request, but not retried: it would fail the
-//     same way, and the handshake is not bounded by DialTimeout, which
-//     WorstCase assumes of a retried attempt. Any other TLS failure (an
-//     alert from the server, a handshake that hangs) falls through: with
-//     TLS 1.3 the request may already be written.
+//  1. The connection could not be established → unavailable (FAILED), the
+//     only error that is retried.
 //  2. A timeout once connected → timeout (UNKNOWN).
-//  3. Anything else (reset, EOF, garbage) → invalid response (UNKNOWN).
+//  3. Anything else (reset, EOF, TLS, garbage) → invalid response (UNKNOWN):
+//     the request may already have been written.
 func classifyTransportError(err error) error {
-	var certErr *tls.CertificateVerificationError
-	if isDialError(err) || errors.As(err, &certErr) {
+	if isDialError(err) {
 		return fmt.Errorf("%w: %w", application.ErrProviderUnavailable, err)
 	}
 	var netErr net.Error
@@ -330,8 +326,8 @@ func (c *Client) approval(body wireResponse) (application.ProviderResult, error)
 	if len(body.Balance) == 0 {
 		return invalid(fmt.Errorf("%w: approval without balance", errIncomplete))
 	}
-	var balance domain.Money
-	if err := balance.UnmarshalJSON(body.Balance); err != nil {
+	balance, err := parseBalance(body.Balance)
+	if err != nil {
 		return invalid(fmt.Errorf("balance: %w", err))
 	}
 
@@ -373,6 +369,35 @@ func (c *Client) rejection(body wireResponse) (application.ProviderResult, error
 		Code:    body.Code,
 		Message: message,
 	}, nil
+}
+
+// maxBalanceExponent bounds the exponent of a balance: any larger one cannot
+// fit in int64 cents, and it keeps big.Rat from computing 10^huge.
+const maxBalanceExponent = 30
+
+// parseBalance reads the provider balance. Our API is strict, but here we are
+// the reader of someone else's JSON: a provider that serialises doubles may
+// write 1.0E7, and rejecting a confirmed approval over its notation would
+// store it as UNKNOWN. The value must still be exact in cents and fit int64.
+func parseBalance(raw json.RawMessage) (domain.Money, error) {
+	s := string(raw)
+	_, exp, hasExp := strings.Cut(strings.ToLower(s), "e")
+	if !hasExp {
+		return domain.ParseMoney(s)
+	}
+	// raw is one JSON value; only a number has an integer after its "e".
+	if e, err := strconv.Atoi(exp); err != nil || e < -maxBalanceExponent || e > maxBalanceExponent {
+		return 0, fmt.Errorf("%w: unsupported exponent", domain.ErrInvalidMoney)
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return 0, fmt.Errorf("%w: not a number", domain.ErrInvalidMoney)
+	}
+	cents := r.Mul(r, big.NewRat(100, 1))
+	if !cents.IsInt() || !cents.Num().IsInt64() {
+		return 0, fmt.Errorf("%w: not an exact amount of cents in range", domain.ErrInvalidMoney)
+	}
+	return domain.Money(cents.Num().Int64()), nil
 }
 
 // parseExecutedAt reads an RFC 3339 string as UTC. ok is false when it is

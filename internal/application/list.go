@@ -18,7 +18,7 @@ const (
 	// MaxDepth caps page × limit, the rows a client can page through.
 	// OFFSET walks and discards every skipped row, so its cost grows
 	// linearly with the depth: on 1 M rows the deepest page took 750–860 ms,
-	// while at this depth the common shapes stay under 25 ms (README §8).
+	// while at this depth the common shapes stay under 25 ms (README §10).
 	MaxDepth = 10_000
 )
 

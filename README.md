@@ -103,7 +103,7 @@ flowchart TD
 2. **Reglas de negocio.** Si se viola alguna, se responde 422 con **todas** las violaciones. El proveedor no recibe nada y no se guarda nada.
 3. **Proveedor.** Antes de llamarlo se generan el `id` (UUIDv7) y `createdAt`. Se envían solo `accountId`, `type`, `amount` y `currency`; `description` nunca sale del servicio.
 4. **Persistencia.** Se guarda el resultado, sea cual sea, incluido el saldo del proveedor como `balanceAfter`.
-5. **Respuesta.** La transacción con su estado, o un error `application/problem+json` (RFC 9457) que dice qué pasó y si es seguro reintentar.
+5. **Respuesta.** La transacción con su estado. En los fallos del proveedor (502/503/504) va dentro de un error `application/problem+json` (RFC 9457) que además dice qué pasó y si es seguro reintentar.
 
 ### Qué pasa en cada caso
 
@@ -317,11 +317,25 @@ curl -s -i -X POST http://localhost:8080/transactions \
   "status": 504,
   "detail": "The provider did not respond in time and may have executed the transaction. Do not retry automatically; it requires reconciliation.",
   "code": "PROVIDER_TIMEOUT",
-  "transactionId": "01a22acf-47ae-70da-84d3-d9a57f124c47"
+  "transactionId": "01a22b2d-7940-7187-a9f3-8db07a047618",
+  "transaction": {
+    "id": "01a22b2d-7940-7187-a9f3-8db07a047618",
+    "accountId": "acc-timeout",
+    "type": "CREDIT",
+    "amount": 100.00,
+    "currency": "MXN",
+    "description": null,
+    "status": "UNKNOWN",
+    "providerTransactionId": null,
+    "balanceAfter": null,
+    "failureCode": "PROVIDER_TIMEOUT",
+    "failureMessage": "The provider did not respond in time and may have executed the transaction.",
+    "createdAt": "2026-11-30T06:38:50.1761Z"
+  }
 }
 ```
 
-La transacción quedó guardada como `UNKNOWN` con ese `transactionId`, y el proveedor recibió una sola petición.
+El error incluye la transacción tal como quedó guardada (`UNKNOWN`), y el proveedor recibió una sola petición.
 
 ### Consulta con filtros
 
@@ -387,7 +401,7 @@ Resumen de las decisiones con más impacto. El razonamiento completo, con altern
 **Extensiones sobre el reto.** No están en el enunciado y se agregaron a propósito, sin contradecir el contrato original:
 
 - Los estados `FAILED` y `UNKNOWN`, y los campos `failureCode` y `failureMessage`.
-- Errores RFC 9457 con `transactionId`, y el 500 `PERSISTENCE_FAILED`.
+- Errores RFC 9457 con `transactionId` (y la transacción persistida en 502/503/504), y el 500 `PERSISTENCE_FAILED`.
 - `/healthz` y `/readyz`.
 - El sobre `{data, page, limit, hasNext}` en `GET /transactions`.
 - La cabecera `X-Request-Id` en todas las respuestas.
@@ -428,10 +442,10 @@ go test ./... -run S06 -v    # circuit breaker abierto
 |---|---|
 | `internal/domain` | 100.0 % |
 | `internal/application` | 94.3 % |
-| `internal/adapters/provider` | 96.9 % |
-| `internal/adapters/httpapi` | 96.5 % |
-| `cmd/api` | 73.2 % |
-| **Total** | **84.3 %** |
+| `internal/adapters/provider` | 96.5 % |
+| `internal/adapters/httpapi` | 96.1 % |
+| `cmd/api` | 71.9 % |
+| **Total** | **84.1 %** |
 
 El total no incluye el repositorio de PostgreSQL ni el arranque completo de `cmd/api`, que se prueban en `make test-integration`.
 

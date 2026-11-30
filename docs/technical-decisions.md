@@ -27,6 +27,8 @@ El código de producción solo cita identificadores publicados en [`spec.md`](sp
 - Se serializa siempre con 2 decimales (`1500.00`, `5500.00`), igual que el ejemplo del reto.
 - En PostgreSQL es `BIGINT` (`amount_cents`, `balance_after_cents`).
 
+El `balance` del proveedor se lee con la misma exactitud pero acepta exponente (`1.0E7`): en lo que recibimos de otro sistema somos tolerantes con la notación, nunca con el valor (debe ser exacto en centavos).
+
 Cero y negativos son `Money` válidos: rechazarlos es una **regla de negocio** (422), no de formato (400). Así cada capa decide una sola cosa.
 
 **Por qué.** Con una sola moneda de 2 decimales, un entero es la representación más simple que es exacta. Comparar `amount > 100` o `amount ≤ 1_000_000` es aritmética entera.
@@ -89,7 +91,7 @@ El cliente (`adapters/provider`) clasifica **cualquier** respuesta con la matriz
 - **Lectura tolerante**: ignora campos desconocidos, no exige `Content-Type` y lee hasta 64 KiB. Lo contrario que el API, que es estricto con lo que recibe.
 - **Contradicción ⇒ incierto.** Un `200` con `REJECTED`, o un `500` con `APPROVED`, no confirman nada: son `UNKNOWN`.
 - **El `code` del proveedor es un string opaco**: se guarda tal cual, sin enum local que se desactualice.
-- **El mock no tiene código propio.** Es WireMock con mappings JSON: un único endpoint con los cuerpos del reto, y el escenario se elige por `accountId`. Los casos que WireMock no reproduce bien (JSON roto, corte de conexión, redirecciones, certificados) se prueban con `httptest`.
+- **El mock no tiene código propio.** Es WireMock con mappings JSON: un único endpoint con los cuerpos del reto, y el escenario se elige por `accountId`. Los casos que WireMock no reproduce bien (JSON roto, corte de conexión, redirecciones) se prueban con `httptest`.
 
 **Por qué.** Si un `REJECTED` fuera un 4xx de nuestro API, el cliente no podría distinguir "tu petición está mal" de "el proveedor dijo que no". Y si los errores técnicos no estuvieran tipados, el handler tendría que adivinar si es seguro reintentar.
 
@@ -121,7 +123,6 @@ Regla general: **ante contradicción o duda, `UNKNOWN`**. Nunca se asume que no 
 - **Se reintenta una sola vez, y solo si la conexión no se pudo establecer** (error de *dial*). En ese caso la petición no salió.
 - **Nunca** se reintenta ante un timeout con la conexión ya abierta, un 5xx, una respuesta inválida o un corte después de enviar.
 - El orden de clasificación importa: **conexión → timeout → resto**. Un timeout *al conectar* es `FAILED`, no `UNKNOWN`.
-- Un certificado TLS del proveedor que no se pudo verificar también es `FAILED` (el cliente aborta antes de escribir la petición), pero no se reintenta: fallaría igual.
 - `net/http` puede reenviar un `POST` por su cuenta si lleva una cabecera `Idempotency-Key`. Por eso el cliente no la envía, y un test fija ese comportamiento.
 
 **Circuit breaker** (`sony/gobreaker/v2`). Protege al proveedor y a nuestro pool durante un incidente:
@@ -130,7 +131,7 @@ Regla general: **ante contradicción o duda, `UNKNOWN`**. Nunca se asume que no 
 - Queda abierto 30 s y luego deja pasar 3 peticiones de prueba.
 - Envuelve la llamada completa, incluido el reintento de conexión: cada transacción cuenta como un éxito o un fallo.
 - Cuentan como fallo los errores de red, timeouts, 5xx y respuestas inválidas. **Los 4xx no**: un "fondos insuficientes" viene de un proveedor sano.
-- Abierto, responde 503 `FAILED` con `Retry-After` **sin llamar al proveedor**. Es un `FAILED` legítimo, porque la petición no salió.
+- Abierto, responde 503 `FAILED` con `Retry-After` **sin llamar al proveedor**. Es un `FAILED` legítimo, porque la petición no salió. En half-open sin cupo, `Retry-After` es 1 s: las pruebas en curso terminan en lo que dura una llamada.
 
 **Por qué.** `status` tiene que bastar para decidir qué hacer. Con un solo estado de fallo, cada cliente tendría que leer `failureCode` para saber si puede reintentar, y `FAILED` dejaría de ser confiable.
 

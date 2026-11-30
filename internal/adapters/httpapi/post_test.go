@@ -281,7 +281,8 @@ func TestPost_FR06_S11_MapsBusinessRuleViolationsTo422WithAllErrors(t *testing.T
 	}`)
 }
 
-// FAILED and UNKNOWN are persisted but answered as problems (spec §6.1, §8).
+// FAILED and UNKNOWN are persisted but answered as problems (spec §6.1, §8)
+// that carry the persisted transaction, so the client sees its status.
 func TestPost_FR11_MapsProviderErrorsToProblems(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -301,7 +302,8 @@ func TestPost_FR11_MapsProviderErrorsToProblems(t *testing.T) {
 			  "status": 504,
 			  "detail": "The provider did not respond in time and may have executed the transaction. Do not retry automatically; it requires reconciliation.",
 			  "code": "PROVIDER_TIMEOUT",
-			  "transactionId": "tx-unknown"
+			  "transactionId": "tx-unknown",
+			  "transaction": {"id": "tx-unknown", "accountId": "acc-123456", "type": "CREDIT", "amount": 1500.00, "currency": "MXN", "description": null, "status": "UNKNOWN", "providerTransactionId": null, "balanceAfter": null, "failureCode": "PROVIDER_TIMEOUT", "failureMessage": "The provider did not respond in time and may have executed the transaction.", "createdAt": "2025-03-15T10:30:00Z"}
 			}`,
 		},
 		{
@@ -317,7 +319,8 @@ func TestPost_FR11_MapsProviderErrorsToProblems(t *testing.T) {
 			  "status": 502,
 			  "detail": "The provider outcome is unknown. Do not retry automatically; the transaction requires reconciliation.",
 			  "code": "PROVIDER_INVALID_RESPONSE",
-			  "transactionId": "tx-unknown"
+			  "transactionId": "tx-unknown",
+			  "transaction": {"id": "tx-unknown", "accountId": "acc-123456", "type": "CREDIT", "amount": 1500.00, "currency": "MXN", "description": null, "status": "UNKNOWN", "providerTransactionId": null, "balanceAfter": null, "failureCode": "PROVIDER_INVALID_RESPONSE", "failureMessage": "The provider did not respond in time and may have executed the transaction.", "createdAt": "2025-03-15T10:30:00Z"}
 			}`,
 		},
 		{
@@ -331,7 +334,8 @@ func TestPost_FR11_MapsProviderErrorsToProblems(t *testing.T) {
 			  "status": 503,
 			  "detail": "The provider could not be reached; the transaction was not executed.",
 			  "code": "PROVIDER_UNAVAILABLE",
-			  "transactionId": "tx-failed"
+			  "transactionId": "tx-failed",
+			  "transaction": {"id": "tx-failed", "accountId": "acc-123456", "type": "CREDIT", "amount": 1500.00, "currency": "MXN", "description": null, "status": "FAILED", "providerTransactionId": null, "balanceAfter": null, "failureCode": "PROVIDER_UNAVAILABLE", "failureMessage": "The provider could not be reached; the transaction was not executed.", "createdAt": "2025-03-15T10:30:00Z"}
 			}`,
 		},
 		{
@@ -495,7 +499,8 @@ func TestPost_S06_P13_OpenBreakerIs503WithRetryAfter(t *testing.T) {
 			  "status": 503,
 			  "detail": "The provider could not be reached; the transaction was not executed.",
 			  "code": "PROVIDER_UNAVAILABLE",
-			  "transactionId": "tx-failed"
+			  "transactionId": "tx-failed",
+			  "transaction": {"id": "tx-failed", "accountId": "acc-123456", "type": "CREDIT", "amount": 1500.00, "currency": "MXN", "description": null, "status": "FAILED", "providerTransactionId": null, "balanceAfter": null, "failureCode": "PROVIDER_UNAVAILABLE", "failureMessage": "The provider could not be reached; the transaction was not executed.", "createdAt": "2025-03-15T10:30:00Z"}
 			}`)
 		})
 	}

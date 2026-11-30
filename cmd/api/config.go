@@ -61,7 +61,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	if len(r.errs) == 0 {
 		// Only on parsed values: a rejected one was replaced by its default.
-		r.errs = checkTimeBudget(cfg, serverLimits{read: readTimeout, write: writeTimeout})
+		r.errs = checkTimeBudget(cfg)
 	}
 	if err := errors.Join(r.errs...); err != nil {
 		return config{}, fmt.Errorf("invalid configuration: %w", err)
@@ -69,25 +69,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 	return cfg, nil
 }
 
-// serverLimits are the http.Server timeouts the budget depends on.
-type serverLimits struct {
-	read  time.Duration // ReadTimeout: from the first byte to the end of the body
-	write time.Duration // WriteTimeout: from the end of the headers
-}
-
-// checkTimeBudget enforces the request time budget. The handler reads the whole body
-// before calling the provider, and net/http starts WriteTimeout when the
-// headers are read but ends the body read at ReadTimeout from the first
-// byte, so a POST may need, after its headers:
-//
-//	ReadTimeout + provider.WorstCase + SaveDeadline + responseMargin
-//
-// That must fit in WriteTimeout, or the outcome is persisted but the client
-// never gets it. SHUTDOWN_TIMEOUT must exceed WriteTimeout so that a
-// handler in flight when SIGTERM arrives finishes before the pool closes
-// (S-25). The handlers' contexts are detached, so these bounds are not cut
-// short by a client that leaves.
-func checkTimeBudget(cfg config, limits serverLimits) []error {
+// checkTimeBudget rejects timeouts that cannot all fit. A POST may need
+// ReadTimeout + provider.WorstCase + SaveDeadline + responseMargin after its
+// headers; if that exceeds WriteTimeout the outcome is persisted but the
+// client never gets it. SHUTDOWN_TIMEOUT must exceed WriteTimeout so a
+// handler in flight at SIGTERM finishes before the pool closes.
+func checkTimeBudget(cfg config) []error {
 	var errs []error
 	if cfg.ProviderTimeout <= provider.DialTimeout {
 		// Otherwise the attempt deadline cuts the dial and an unreachable
@@ -96,14 +83,14 @@ func checkTimeBudget(cfg config, limits serverLimits) []error {
 			provider.DialTimeout, cfg.ProviderTimeout))
 	}
 	providerWorst := provider.WorstCase(cfg.ProviderTimeout, cfg.ProviderMaxRetries)
-	if total := limits.read + providerWorst + application.SaveDeadline + responseMargin; total >= limits.write {
+	if total := readTimeout + providerWorst + application.SaveDeadline + responseMargin; total >= writeTimeout {
 		errs = append(errs, fmt.Errorf(
 			"PROVIDER_TIMEOUT, PROVIDER_MAX_RETRIES: a request may take %s (body %s + provider %s + persistence %s + response %s), not below the server WriteTimeout %s",
-			total, limits.read, providerWorst, application.SaveDeadline, responseMargin, limits.write))
+			total, readTimeout, providerWorst, application.SaveDeadline, responseMargin, writeTimeout))
 	}
-	if cfg.ShutdownTimeout <= limits.write {
+	if cfg.ShutdownTimeout <= writeTimeout {
 		errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT: must be greater than the server WriteTimeout %s, got %s",
-			limits.write, cfg.ShutdownTimeout))
+			writeTimeout, cfg.ShutdownTimeout))
 	}
 	return errs
 }

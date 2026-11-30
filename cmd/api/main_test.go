@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -248,6 +249,24 @@ func TestServe_ReturnsServeErrors(t *testing.T) {
 	err := serve(context.Background(), newServer(http.NotFoundHandler()), ln, time.Second, func() {}, slog.New(slog.DiscardHandler))
 	if err == nil {
 		t.Fatal("serve succeeded on a closed listener, want error")
+	}
+}
+
+// L-01: serve restores the default signal handling as soon as the shutdown
+// starts, so a second SIGTERM kills a shutdown that hangs.
+func TestServe_L01_StopsSignalHandlingWhenShutdownStarts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stops atomic.Int32
+
+	err := serve(ctx, newServer(http.NotFoundHandler()), listen(t), time.Second,
+		func() { stops.Add(1) }, slog.New(slog.DiscardHandler))
+
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if n := stops.Load(); n != 1 {
+		t.Errorf("stopSignals called %d times, want 1", n)
 	}
 }
 

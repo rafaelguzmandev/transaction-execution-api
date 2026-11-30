@@ -372,6 +372,9 @@ components:
         providerTransactionId:
           type: string
           description: Solo en 500 `PERSISTENCE_FAILED` cuando `transactionStatus=EXECUTED`. Indica que la ejecución fue confirmada por el proveedor.
+        transaction:
+          $ref: '#/components/schemas/Transaction'
+          description: Solo en 502/503/504. La transacción persistida (`UNKNOWN` o `FAILED`), con los mismos campos que un 201.
         errors:
           type: array
           items:
@@ -480,6 +483,19 @@ components:
             detail: The provider outcome is unknown. Do not retry automatically; the transaction requires reconciliation.
             code: PROVIDER_INVALID_RESPONSE
             transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b92
+            transaction:
+              id: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b92
+              accountId: acc-123456
+              type: CREDIT
+              amount: 1500.00
+              currency: MXN
+              description: null
+              status: UNKNOWN
+              providerTransactionId: null
+              balanceAfter: null
+              failureCode: PROVIDER_INVALID_RESPONSE
+              failureMessage: The provider returned an invalid response and may have executed the transaction.
+              createdAt: '2025-03-15T10:30:00Z'
     ProviderUnavailable:
       description: |
         No se pudo establecer la conexión con el proveedor tras el reintento seguro, o el circuit breaker está abierto.
@@ -488,7 +504,7 @@ components:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
         Retry-After:
-          description: Segundos sugeridos antes de reintentar (solo cuando el circuit breaker está abierto).
+          description: Segundos sugeridos antes de reintentar (solo con el circuit breaker abierto, 30 s; en half-open sin cupo, 1 s).
           schema:
             type: integer
       content:
@@ -502,6 +518,19 @@ components:
             detail: The provider could not be reached; the transaction was not executed.
             code: PROVIDER_UNAVAILABLE
             transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b93
+            transaction:
+              id: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b93
+              accountId: acc-123456
+              type: CREDIT
+              amount: 1500.00
+              currency: MXN
+              description: null
+              status: FAILED
+              providerTransactionId: null
+              balanceAfter: null
+              failureCode: PROVIDER_UNAVAILABLE
+              failureMessage: The provider could not be reached; the transaction was not executed.
+              createdAt: '2025-03-15T10:30:00Z'
     ProviderTimeout:
       description: |
         El proveedor no respondió a tiempo después de recibir la petición. **Resultado incierto:** la transacción se persiste
@@ -520,6 +549,19 @@ components:
             detail: The provider did not respond in time and may have executed the transaction. Do not retry automatically; it requires reconciliation.
             code: PROVIDER_TIMEOUT
             transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b94
+            transaction:
+              id: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b94
+              accountId: acc-123456
+              type: CREDIT
+              amount: 1500.00
+              currency: MXN
+              description: null
+              status: UNKNOWN
+              providerTransactionId: null
+              balanceAfter: null
+              failureCode: PROVIDER_TIMEOUT
+              failureMessage: The provider did not respond in time and may have executed the transaction.
+              createdAt: '2025-03-15T10:30:00Z'
     QueryTimeout:
       description: |
         La consulta de `GET /transactions` superó su timeout (2 s) y se canceló en PostgreSQL.

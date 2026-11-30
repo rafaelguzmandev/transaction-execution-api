@@ -27,6 +27,10 @@ const (
 	// breakerHalfOpenProbes is how many requests may test a recovering
 	// provider; all of them must succeed to close the breaker.
 	breakerHalfOpenProbes = 3
+	// halfOpenRetryAfter is the Retry-After while the half-open probes are
+	// in flight: they end within one provider call, so the open timeout
+	// would overstate the wait.
+	halfOpenRetryAfter = time.Second
 )
 
 // errProviderFailure tells gobreaker that a call counts as a provider
@@ -124,8 +128,11 @@ func (b *Breaker) Execute(ctx context.Context, req application.ProviderRequest) 
 		}
 		return c, nil
 	})
-	if errors.Is(err, gobreaker.ErrOpenState) || errors.Is(err, gobreaker.ErrTooManyRequests) {
+	switch {
+	case errors.Is(err, gobreaker.ErrOpenState):
 		return application.ProviderResult{}, &application.CircuitOpenError{RetryAfter: b.retryAfter}
+	case errors.Is(err, gobreaker.ErrTooManyRequests):
+		return application.ProviderResult{}, &application.CircuitOpenError{RetryAfter: halfOpenRetryAfter}
 	}
 	return out.res, out.err
 }

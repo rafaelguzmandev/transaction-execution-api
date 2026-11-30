@@ -312,7 +312,8 @@ func TestBreaker_NFR02_FailedProbeReopens(t *testing.T) {
 }
 
 // P-13 "half-open sin cupo": only 3 probes may be in flight; a 4th request
-// fails fast like an open breaker.
+// fails fast like an open breaker, but with a short Retry-After: the probes
+// end within one provider call, not after a whole open timeout.
 func TestBreaker_S06_P13_HalfOpenWithoutQuotaFailsFast(t *testing.T) {
 	b, fake, _ := newTestBreaker(t, shortOpenTimeout)
 	openThenHalfOpen(t, b, fake)
@@ -339,7 +340,7 @@ func TestBreaker_S06_P13_HalfOpenWithoutQuotaFailsFast(t *testing.T) {
 
 	res, err := b.Execute(t.Context(), testRequest)
 
-	assertCircuitOpen(t, res, err, shortOpenTimeout)
+	assertCircuitOpen(t, res, err, halfOpenRetryAfter)
 	if fake.callCount() != calls {
 		t.Error("a request beyond the half-open quota reached the provider")
 	}

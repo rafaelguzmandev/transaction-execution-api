@@ -245,6 +245,9 @@ func TestE2E_S04_FR11_TimeoutIsUnknownAndNotRetried(t *testing.T) {
 	if id == "" {
 		t.Fatalf("problem without transactionId: %v", body)
 	}
+	// The problem carries the persisted transaction with its status.
+	embedded, _ := body["transaction"].(map[string]any)
+	wantValues(t, embedded, map[string]any{"id": id, "status": "UNKNOWN", "failureCode": "PROVIDER_TIMEOUT"})
 
 	// UNKNOWN is never retried: the provider saw exactly one request. The
 	// mock logs it in its journal on arrival, before its 10 s delay, so the

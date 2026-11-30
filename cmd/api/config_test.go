@@ -1,14 +1,10 @@
 package main
 
 import (
-	"errors"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/rafaelguzmandev/transaction-execution-api/internal/adapters/provider"
-	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
 // env builds a getenv function over a map; missing keys read as "".
@@ -259,64 +255,6 @@ func TestLoadConfig_H02_RejectsInconsistentTimeoutBudget(t *testing.T) {
 				t.Fatalf("loadConfig succeeded, want an error naming %s", tt.want)
 			case tt.want != "" && !strings.Contains(err.Error(), tt.want):
 				t.Errorf("error does not name %s:\n%v", tt.want, err)
-			}
-		})
-	}
-}
-
-// The budget is checked against the server limits passed in, so a too
-// short WriteTimeout (or a too long ReadTimeout) is caught too.
-func TestCheckTimeBudget_H02_ServerLimits(t *testing.T) {
-	cfg := config{ProviderTimeout: 3 * time.Second, ProviderMaxRetries: 1, ShutdownTimeout: 20 * time.Second}
-	tests := []struct {
-		name   string
-		limits serverLimits
-		want   string
-	}{
-		{name: "main's limits", limits: serverLimits{read: readTimeout, write: writeTimeout}},
-		{name: "insufficient WriteTimeout", limits: serverLimits{read: 5 * time.Second, write: 14 * time.Second}, want: "WriteTimeout"},
-		// The old ReadTimeout: 10 s + 4.075 s + 5 s + 0.5 s = 19.575 s > 15 s.
-		{name: "body read eats the budget", limits: serverLimits{read: 10 * time.Second, write: 15 * time.Second}, want: "WriteTimeout"},
-		{name: "WriteTimeout reaches SHUTDOWN_TIMEOUT", limits: serverLimits{read: 5 * time.Second, write: 20 * time.Second}, want: "SHUTDOWN_TIMEOUT"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := errors.Join(checkTimeBudget(cfg, tt.limits)...)
-			switch {
-			case tt.want == "" && err != nil:
-				t.Fatalf("checkTimeBudget: %v", err)
-			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
-				t.Errorf("checkTimeBudget = %v, want an error naming %s", err, tt.want)
-			}
-		})
-	}
-}
-
-// The safety-net deadline of the provider call is the bound the budget
-// assumes: for every configuration loadConfig accepts, even at its edges, a
-// request whose provider call runs until that deadline still fits in
-// WriteTimeout (H-02).
-func TestProviderDeadline_H02_FitsTheCheckedBudget(t *testing.T) {
-	tests := []struct {
-		name string
-		vars map[string]string
-	}{
-		{name: "plan defaults", vars: withVars(nil)},
-		{name: "largest provider timeout with 1 retry", vars: withVars(map[string]string{"PROVIDER_TIMEOUT": "3424ms"})},
-		{name: "largest provider timeout with 0 retries", vars: withVars(map[string]string{"PROVIDER_TIMEOUT": "4499ms", "PROVIDER_MAX_RETRIES": "0"})},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := loadConfig(env(tt.vars))
-			if err != nil {
-				t.Fatalf("loadConfig: %v", err)
-			}
-			deadline := providerDeadline(cfg)
-			if worst := provider.WorstCase(cfg.ProviderTimeout, cfg.ProviderMaxRetries); deadline < worst {
-				t.Errorf("providerDeadline = %v, shorter than the client's worst case %v", deadline, worst)
-			}
-			if total := readTimeout + deadline + application.SaveDeadline + responseMargin; total >= writeTimeout {
-				t.Errorf("request may take %v with providerDeadline %v, not below WriteTimeout %v", total, deadline, writeTimeout)
 			}
 		})
 	}

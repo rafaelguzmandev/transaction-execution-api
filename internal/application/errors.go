@@ -45,15 +45,10 @@ func (e *CircuitOpenError) Unwrap() error { return ErrProviderUnavailable }
 // (spec §6.4). It prevails over any provider error. → 500.
 var ErrPersistence = errors.New("persistence failed")
 
-// PersistenceError is the ErrPersistence returned by Execute. Besides the
-// cause it keeps what is needed to reconcile the unsaved outcome by hand
-// from the log: the provider id, even when only an invalid response carried it
-// (P-02), and the provider error that resolved the transaction.
-//
-// OutcomeErr is kept as a field and deliberately not unwrapped: errors.Is on
-// a PersistenceError matches ErrPersistence and the cause only, never a
-// provider sentinel, so PERSISTENCE_FAILED prevails wherever it is mapped.
-// errors.Join would expose both and make that depend on the mapping order.
+// PersistenceError is the ErrPersistence returned by Execute. It keeps what
+// is needed to reconcile the unsaved outcome from the log. OutcomeErr is
+// deliberately not unwrapped, so errors.Is never matches a provider sentinel
+// and PERSISTENCE_FAILED always prevails.
 type PersistenceError struct {
 	// TransactionID is our id of the unsaved transaction.
 	TransactionID string

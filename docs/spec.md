@@ -157,7 +157,7 @@ La lectura es **tolerante**: se ignoran campos desconocidos, no se exige `Conten
 
 ### 6.2 Cuerpo válido
 
-- **Aprobación válida:** `status == "APPROVED"`, `transactionId` string no vacío y sin caracteres de control, y `balance` válido como `Money` (≤ 2 decimales; puede ser negativo). `executedAt` se guarda si viene en RFC 3339; si falta o es inválido, se guarda `null` y se loguea `WARN`, sin cambiar el resultado.
+- **Aprobación válida:** `status == "APPROVED"`, `transactionId` string no vacío y sin caracteres de control, y `balance` número JSON exacto en centavos y representable en `int64` (puede ser negativo). A diferencia de `amount`, se acepta exponente (`1.0E7`, con `|exp| ≤ 30`): un proveedor que serializa `double` lo produce, y rechazar una aprobación confirmada por su notación la dejaría en `UNKNOWN`. `executedAt` se guarda si viene en RFC 3339; si falta o es inválido, se guarda `null` y se loguea `WARN`, sin cambiar el resultado.
 - **Rechazo válido:** `status == "REJECTED"` y `code` string no vacío y sin caracteres de control. `message` es opcional; si trae NUL se descarta con `WARN` y el rechazo sigue siendo `REJECTED`.
 - **Cuerpo inválido:** cualquier otra cosa. JSON malformado o vacío, más de 64 KiB, UTF-8 inválido, tipos incorrectos o `status` desconocido.
 
@@ -178,12 +178,12 @@ Así, todo texto que llega a la fila se puede guardar en PostgreSQL. El dominio 
 | P-09 | 1xx/3xx (las redirecciones **no se siguen**) | `UNKNOWN` | `PROVIDER_INVALID_RESPONSE` | 502 | Sí |
 | P-10 | Timeout con la conexión ya establecida | `UNKNOWN` | `PROVIDER_TIMEOUT` | 504 | Sí |
 | P-11 | Corte de conexión tras establecerla (reset, EOF) | `UNKNOWN` | `PROVIDER_INVALID_RESPONSE` | 502 | Sí |
-| P-12 | No se pudo conectar (rechazada, DNS, timeout al conectar) tras el reintento, o certificado TLS del proveedor no verificable | `FAILED` | `PROVIDER_UNAVAILABLE` | 503 | Sí |
-| P-13 | Circuit breaker abierto, o half-open sin cupo (no se llama) | `FAILED` | `PROVIDER_UNAVAILABLE` | 503 + `Retry-After` | — |
+| P-12 | No se pudo conectar (rechazada, DNS, timeout al conectar) tras el reintento | `FAILED` | `PROVIDER_UNAVAILABLE` | 503 | Sí |
+| P-13 | Circuit breaker abierto, o half-open sin cupo (no se llama) | `FAILED` | `PROVIDER_UNAVAILABLE` | 503 + `Retry-After` (30 s abierto; 1 s en half-open sin cupo) | — |
 
 **Orden de clasificación de errores de red:**
 
-1. Error al **establecer la conexión** (incluido su timeout), o certificado del proveedor que el cliente no pudo verificar → P-12. Solo el error de conexión se reintenta; el del certificado fallaría igual. Cualquier otro fallo TLS **no** entra aquí: la petición puede haberse escrito ya, así que es P-10 o P-11.
+1. Error al **establecer la conexión** (incluido su timeout) → P-12, el único que se reintenta. Un fallo TLS **no** entra aquí: la petición puede haberse escrito ya, así que es P-10 o P-11.
 2. **Timeout** → P-10.
 3. Cualquier otro error de transporte → P-11.
 
@@ -262,12 +262,14 @@ Todos los errores son **RFC 9457** (`application/problem+json`):
 |---|---|---|---|
 | 400 | `/problems/invalid-request` | `errors[]` con código `INVALID_REQUEST` | No |
 | 422 | `/problems/business-rule-violation` | `errors[]` con los códigos de §4 | No |
-| 502 | `/problems/provider-invalid-response` | `code`, `transactionId` | Sí, `UNKNOWN` |
-| 503 | `/problems/provider-unavailable` | `code`, `transactionId` (+ `Retry-After` si el breaker está abierto) | Sí, `FAILED` |
-| 504 | `/problems/provider-timeout` | `code`, `transactionId` | Sí, `UNKNOWN` |
+| 502 | `/problems/provider-invalid-response` | `code`, `transactionId`, `transaction` | Sí, `UNKNOWN` |
+| 503 | `/problems/provider-unavailable` | `code`, `transactionId`, `transaction` (+ `Retry-After` si el breaker está abierto) | Sí, `FAILED` |
+| 504 | `/problems/provider-timeout` | `code`, `transactionId`, `transaction` | Sí, `UNKNOWN` |
 | 500 | `/problems/persistence-failed` | `code`, `transactionId`, `transactionStatus`, `providerTransactionId` (§6.4) | No |
 | 503 | `/problems/query-timeout` | `code: QUERY_TIMEOUT` (solo `GET`) | — |
 | 500 | `/problems/internal-error` | Nada más: nunca se filtran detalles internos | — |
+
+En 502/503/504, `transaction` es la transacción persistida con su estado (`UNKNOWN` o `FAILED`): el reto pide retornar la transacción creada con su estado, y el código HTTP sigue indicando si reintentar es seguro.
 
 Todas las respuestas, incluidas las de error y las sondas, llevan la cabecera `X-Request-Id` (E-07).
 
@@ -277,7 +279,7 @@ Todas las respuestas, incluidas las de error y las sondas, llevan la cabecera `X
 |---|---|---|
 | E-01 | Estados `FAILED` y `UNKNOWN`, además de `EXECUTED` y `REJECTED`. | Distinguir "seguro que no se ejecutó" de "no se sabe si se ejecutó". |
 | E-02 | Campos opcionales `failureCode` y `failureMessage` en la respuesta. | Reflejar el `code` y el `message` del proveedor en la transacción persistida. |
-| E-03 | Errores RFC 9457 con `errors[]`; `code` y `transactionId` en errores técnicos; `transactionStatus` y `providerTransactionId` en `PERSISTENCE_FAILED`. | "Error descriptivo al cliente" y evitar reintentos que dupliquen dinero. |
+| E-03 | Errores RFC 9457 con `errors[]`; `code`, `transactionId` y la `transaction` persistida (mismos campos que un 201) en los errores del proveedor; `transactionStatus` y `providerTransactionId` en `PERSISTENCE_FAILED`. | "Error descriptivo al cliente" y evitar reintentos que dupliquen dinero. |
 | E-04 | `GET /healthz` (liveness) y `GET /readyz` (readiness, consulta la base). | Operación en Kubernetes. |
 | E-05 | Respuesta paginada `{data, page, limit, hasNext}`. | Paginar sin `COUNT(*)`. |
 | E-06 | Timeouts, clasificación de errores, reintento seguro y circuit breaker. | "Plus" explícito del reto. |
