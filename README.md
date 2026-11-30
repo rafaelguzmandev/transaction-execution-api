@@ -41,6 +41,8 @@ Servicio que ejecuta transacciones financieras (crédito y débito) contra un pr
     - [Limitaciones de alcance (decisiones conscientes, no defectos)](#limitaciones-de-alcance-decisiones-conscientes-no-defectos)
     - [Limitaciones técnicas conocidas](#limitaciones-técnicas-conocidas)
   - [12. Uso de IA](#12-uso-de-ia)
+    - [Metodología SDD — especificar antes de implementar](#metodología-sdd--especificar-antes-de-implementar)
+    - [Implementación — Claude Code como pair programmer](#implementación--claude-code-como-pair-programmer)
 
 ---
 
@@ -498,31 +500,24 @@ Una medición aparte del costo de `OFFSET` motivó la cota de profundidad. Sin c
 
 El objetivo fue evitar comenzar directamente con la implementación. Primero establecí qué debía construir el sistema, cuáles eran sus restricciones y cómo verificar que cada requisito estuviera satisfecho.
 
-Metodología SDD — especificar antes de implementar
+### Metodología SDD — especificar antes de implementar
 
 Utilicé Claude para analizar el enunciado y convertirlo en una especificación estructurada. El proceso contempló:
 
-Definición de requisitos: identificación de reglas de negocio, restricciones técnicas, escenarios de aceptación y comportamiento esperado ante errores.
+- **Definición de requisitos:** identificación de reglas de negocio, restricciones técnicas, escenarios de aceptación y comportamiento esperado ante errores.
+- **Especificación y contratos:** documentación del alcance funcional, los flujos de ejecución, la matriz de respuestas del proveedor externo y el contrato HTTP mediante OpenAPI.
+- **Decisiones de arquitectura:** evaluación y registro de decisiones sobre arquitectura hexagonal, persistencia, manejo de dinero, estados de las transacciones, timeouts y políticas de reintentos.
+- **Planificación:** descomposición del trabajo en fases y tareas pequeñas, con dependencias y criterios de aceptación para mantener la trazabilidad entre los requisitos y su implementación.
 
-Especificación y contratos: documentación del alcance funcional, los flujos de ejecución, la matriz de respuestas del proveedor externo y el contrato HTTP mediante OpenAPI.
-
-Decisiones de arquitectura: evaluación y registro de decisiones sobre arquitectura hexagonal, persistencia, manejo de dinero, estados de las transacciones, timeouts y políticas de reintentos.
-
-Planificación: descomposición del trabajo en fases y tareas pequeñas, con dependencias y criterios de aceptación para mantener la trazabilidad entre los requisitos y su implementación.
-
-Implementación — Claude Code como pair programmer
+### Implementación — Claude Code como pair programmer
 
 Utilicé Claude Code dentro del repositorio para trabajar de manera incremental, una tarea a la vez. Cada tarea se implementó siguiendo un ciclo TDD:
 
-Revisar la especificación, las decisiones aplicables y los criterios de aceptación.
-
-Escribir primero las pruebas y comprobar que fallaran.
-
-Implementar el comportamiento necesario para hacerlas pasar.
-
-Refactorizar y ejecutar las pruebas y verificaciones correspondientes.
-
-Revisar los cambios antes de avanzar a la siguiente tarea.
+1. Revisar la especificación, las decisiones aplicables y los criterios de aceptación.
+2. Escribir primero las pruebas y comprobar que fallaran.
+3. Implementar el comportamiento necesario para hacerlas pasar.
+4. Refactorizar y ejecutar las pruebas y verificaciones correspondientes.
+5. Revisar los cambios antes de avanzar a la siguiente tarea.
 
 Claude Code participó en la generación del código de producción, pruebas unitarias y de integración, migraciones, infraestructura de desarrollo, configuración de CI, Docker, WireMock, OpenAPI y documentación. También se utilizó para ejecutar los controles de calidad (make check y las pruebas de integración y E2E cuando correspondía), así como para diagnosticar y corregir problemas.
 
@@ -530,4 +525,4 @@ Las herramientas de IA apoyaron el análisis, la generación de código y la rev
 
 El resultado es una implementación que revisé y puedo explicar, incluyendo sus decisiones de diseño, comportamiento ante fallos, compromisos técnicos y limitaciones conocidas.
 
-Autor: Rafael Guzman
+**Autor:** Rafael Guzman
