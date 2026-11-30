@@ -364,8 +364,8 @@ func TestSchema_FR08_RejectsIncoherentRows(t *testing.T) {
 
 // M-05: every row the outcome CHECK accepts must be rebuildable by
 // scanTransaction, or one such row makes the whole GET page a 500. These rows
-// passed the original chk_tx_outcome but break (or are silently changed by)
-// the domain's Mark* rules, so migration 00002 rejects them. NOT NULL is not
+// break (or would be silently changed by) the domain's Mark* rules, so
+// chk_tx_outcome rejects them. NOT NULL is not
 // "present": the repository stores an absent text as NULL, never as ”.
 func TestSchema_M05_OutcomeCheckMatchesTheDomain(t *testing.T) {
 	resetTable(t)

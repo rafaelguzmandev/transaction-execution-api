@@ -13,17 +13,28 @@ CREATE TABLE transactions (
   failure_message         TEXT,
   provider_executed_at    TIMESTAMPTZ,
   created_at              TIMESTAMPTZ NOT NULL,
-  -- Structural invariants of the outcome (business rules such as currency or
-  -- limits stay in the code, so changing a policy needs no migration): only
+  -- The outcome invariants of the domain (Transaction.Mark*), stated exactly,
+  -- so every row the table accepts can be rebuilt by the repository: only
   -- EXECUTED has provider data, and everything else has a failure code.
+  -- Business rules (currency, limits) and request format limits stay in the
+  -- code, so changing a policy needs no migration.
+  --
+  -- Absent text is NULL, never '': the repository writes '' as NULL. Each
+  -- "present" test is IS NOT NULL AND <> '' because a CHECK passes when it
+  -- evaluates to NULL, and NULL <> '' is NULL.
   CONSTRAINT chk_tx_outcome CHECK (
     (status = 'EXECUTED'
-       AND provider_transaction_id IS NOT NULL AND balance_after_cents IS NOT NULL
-       AND failure_code IS NULL)
+       AND provider_transaction_id IS NOT NULL AND provider_transaction_id <> ''
+       AND balance_after_cents IS NOT NULL
+       AND failure_code IS NULL AND failure_message IS NULL)
     OR
     (status <> 'EXECUTED'
        AND provider_transaction_id IS NULL AND balance_after_cents IS NULL
-       AND failure_code IS NOT NULL)
+       AND provider_executed_at IS NULL
+       AND failure_code IS NOT NULL AND failure_code <> ''
+       -- REJECTED may come without a message; FAILED and UNKNOWN never do.
+       AND (CASE WHEN status = 'REJECTED' THEN failure_message IS NULL OR failure_message <> ''
+                 ELSE failure_message IS NOT NULL AND failure_message <> '' END))
   )
 );
 
