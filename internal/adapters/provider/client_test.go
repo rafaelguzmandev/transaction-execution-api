@@ -803,10 +803,7 @@ func TestNewClient_NFR02_RejectsInvalidConfig(t *testing.T) {
 // The client is an application.ProviderGateway.
 var _ application.ProviderGateway = (*Client)(nil)
 
-// WorstCase is what main checks against the server's WriteTimeout (H-02),
-// so it must follow the real retry rule: only a dial error is retried, so a
-// retried attempt lasts at most the dial timeout (or the per-attempt
-// timeout, if shorter) plus the longest backoff (25 ms + jitter < 50 ms).
+// WorstCase must follow the real rule: only dial errors are retried (H-02).
 func TestWorstCase_NFR04_FollowsTheConnectionOnlyRetry(t *testing.T) {
 	tests := []struct {
 		name    string

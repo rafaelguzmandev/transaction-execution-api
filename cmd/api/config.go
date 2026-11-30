@@ -14,36 +14,28 @@ import (
 )
 
 const (
-	// maxProviderRetries caps PROVIDER_MAX_RETRIES: one retry of
-	// the connection is enough, and every extra one stretches the budget.
 	maxProviderRetries = 1
-
-	// responseMargin is kept in the budget for encoding and writing the
-	// response and for timer slack once the persistence deadline ends.
+	// responseMargin covers writing the response after persistence.
 	responseMargin = 500 * time.Millisecond
 )
 
-// config holds every setting of the service, read from the environment
-// (see .env.example).
+// config holds every setting read from the environment (see .env.example).
 type config struct {
-	HTTPAddr           string
-	DatabaseURL        string
-	DBMaxConns         int32
-	MigrateOnStart     bool
-	ProviderBaseURL    string
-	ProviderTimeout    time.Duration
-	ProviderMaxRetries int
-	// BreakerFailureRatio and BreakerOpenTimeout tune the circuit breaker;
-	// its other thresholds are fixed in the provider package.
+	HTTPAddr            string
+	DatabaseURL         string
+	DBMaxConns          int32
+	MigrateOnStart      bool
+	ProviderBaseURL     string
+	ProviderTimeout     time.Duration
+	ProviderMaxRetries  int
 	BreakerFailureRatio float64
 	BreakerOpenTimeout  time.Duration
 	ShutdownTimeout     time.Duration
 	LogLevel            slog.Level
 }
 
-// loadConfig reads the configuration through getenv (os.Getenv in main) and
-// reports every invalid variable at once. Messages name the variable but
-// never echo DATABASE_URL, which carries the password.
+// loadConfig reports every invalid variable at once and never echoes
+// DATABASE_URL, which carries the password.
 func loadConfig(getenv func(string) string) (config, error) {
 	r := envReader{getenv: getenv}
 	cfg := config{
@@ -60,7 +52,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 		LogLevel:            r.logLevel("LOG_LEVEL", slog.LevelInfo),
 	}
 	if len(r.errs) == 0 {
-		// Only on parsed values: a rejected one was replaced by its default.
 		r.errs = checkTimeBudget(cfg)
 	}
 	if err := errors.Join(r.errs...); err != nil {
@@ -69,16 +60,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 	return cfg, nil
 }
 
-// checkTimeBudget rejects timeouts that cannot all fit. A POST may need
-// ReadTimeout + provider.WorstCase + SaveDeadline + responseMargin after its
-// headers; if that exceeds WriteTimeout the outcome is persisted but the
-// client never gets it. SHUTDOWN_TIMEOUT must exceed WriteTimeout so a
-// handler in flight at SIGTERM finishes before the pool closes.
+// checkTimeBudget rejects timeouts that cannot all fit: a POST must finish
+// within WriteTimeout, and WriteTimeout within SHUTDOWN_TIMEOUT.
 func checkTimeBudget(cfg config) []error {
 	var errs []error
 	if cfg.ProviderTimeout <= provider.DialTimeout {
-		// Otherwise the attempt deadline cuts the dial and an unreachable
-		// provider is no longer told apart from a slow one.
 		errs = append(errs, fmt.Errorf("PROVIDER_TIMEOUT: must be greater than the %s connection timeout, got %s",
 			provider.DialTimeout, cfg.ProviderTimeout))
 	}
@@ -95,8 +81,7 @@ func checkTimeBudget(cfg config) []error {
 	return errs
 }
 
-// envReader parses variables and collects the errors instead of stopping
-// at the first one. An unset or blank variable takes its default.
+// envReader collects every error; an unset or blank variable takes its default.
 type envReader struct {
 	getenv func(string) string
 	errs   []error
@@ -139,8 +124,6 @@ func (r *envReader) int(key string, def, minimum, maximum int) int {
 	return n
 }
 
-// int32 exists because pgxpool sizes the pool with an int32; parsing with
-// bitSize 32 rejects anything that does not fit.
 func (r *envReader) int32(key string, def, minimum int32) int32 {
 	raw, ok := r.lookup(key)
 	if !ok {
@@ -154,8 +137,7 @@ func (r *envReader) int32(key string, def, minimum int32) int32 {
 	return int32(n)
 }
 
-// ratio reads a fraction in (0, 1]. The positive range check also rejects
-// NaN, which ParseFloat accepts.
+// ratio reads a fraction in (0, 1]; the positive check also rejects NaN.
 func (r *envReader) ratio(key string, def float64) float64 {
 	raw, ok := r.lookup(key)
 	if !ok {
@@ -182,8 +164,6 @@ func (r *envReader) bool(key string, def bool) bool {
 	return b
 }
 
-// duration accepts Go durations ("3s", "1500ms"); a bare number has no unit
-// and is rejected. It must be positive.
 func (r *envReader) duration(key string, def time.Duration) time.Duration {
 	raw, ok := r.lookup(key)
 	if !ok {

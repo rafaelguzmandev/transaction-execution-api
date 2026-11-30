@@ -246,9 +246,7 @@ func (r panicRepository) List(context.Context, application.ListFilter, applicati
 	return nil, nil
 }
 
-// M-01 / H-01 through the real use case: pages that are too deep or overflow
-// are a 400 on page and never reach the repository (before, page=MaxInt64
-// became a negative OFFSET and PostgreSQL turned it into a 500).
+// M-01 / H-01: too deep or overflowing pages are a 400 before the repository.
 func TestGet_FR10_M01_H01_DeepOrOverflowingPageIs400(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -7,22 +7,17 @@ import (
 	"time"
 )
 
-// Pinger checks that a dependency can serve traffic (*pgxpool.Pool
-// implements it).
+// Pinger checks that a dependency can serve traffic.
 type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// Liveness answers GET /healthz: 200 while the process can serve HTTP. It
-// checks no dependency on purpose, so a database outage makes the service
-// unready instead of getting it restarted.
+// Liveness answers GET /healthz without checking dependencies.
 func Liveness(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// Readiness answers GET /readyz: 200 if db answers a ping within timeout,
-// 503 otherwise. The cause is logged, never returned to the caller. A nil
-// logger discards the logs.
+// Readiness answers GET /readyz: 200 if db answers a ping, 503 otherwise.
 func Readiness(db Pinger, timeout time.Duration, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)

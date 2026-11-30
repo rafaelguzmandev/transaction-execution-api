@@ -20,14 +20,11 @@ const (
 // Valid reports whether t is exactly CREDIT or DEBIT (case-sensitive).
 func (t Type) Valid() bool { return t == TypeCredit || t == TypeDebit }
 
-// Status is the final outcome of a transaction (spec §6.1). The
-// empty Status means "not resolved yet": it only exists in memory between
-// building the transaction and applying the provider result, and is never
-// persisted, so there is no PENDING value.
+// Status is the final outcome of a transaction (spec §6.1). The empty
+// Status means "not resolved yet" and is never persisted.
 type Status string
 
-// Final statuses. EXECUTED and REJECTED are confirmed by the provider; FAILED
-// means the request surely never reached it; UNKNOWN means we cannot tell.
+// Final statuses. FAILED: surely never sent; UNKNOWN: cannot tell.
 const (
 	StatusExecuted Status = "EXECUTED"
 	StatusRejected Status = "REJECTED"
@@ -35,8 +32,7 @@ const (
 	StatusUnknown  Status = "UNKNOWN"
 )
 
-// Valid reports whether s is one of the four final statuses (case-sensitive).
-// The empty "not resolved" Status is not valid.
+// Valid reports whether s is one of the four final statuses.
 func (s Status) Valid() bool {
 	switch s {
 	case StatusExecuted, StatusRejected, StatusFailed, StatusUnknown:
@@ -46,37 +42,29 @@ func (s Status) Valid() bool {
 }
 
 var (
-	// ErrAlreadyResolved means a second outcome was applied to a transaction
-	// that already has one. Statuses are final.
+	// ErrAlreadyResolved means an outcome was applied twice.
 	ErrAlreadyResolved = errors.New("transaction already resolved")
-
-	// ErrInvalidOutcome means the outcome data breaks the status invariants
-	// (e.g. EXECUTED without a provider transaction id). It is a programming
-	// error, never a client one.
+	// ErrInvalidOutcome means the outcome data breaks the status invariants.
 	ErrInvalidOutcome = errors.New("invalid transaction outcome")
 )
 
-// Format limits from spec §5.1, measured in runes.
+// Limits in runes (spec §5.1).
 const (
 	maxAccountIDLength   = 64
 	maxDescriptionLength = 255
 )
 
-// ValidateAccountID checks the format of an account id (spec §5.1). It is
-// shared by POST and by the accountId filter of GET, which must use the same
-// format (spec §5.2). It returns nil when id is valid.
+// ValidateAccountID checks the account id format, shared by POST and GET.
 func ValidateAccountID(id string) *FieldError {
 	var msg string
 	switch n := utf8.RuneCountInString(id); {
 	case n == 0:
 		msg = "accountId is required"
 	case !ValidText(id):
-		// Checked before the length: invalid UTF-8 would miscount runes.
 		msg = "accountId must be valid UTF-8 without NUL characters"
 	case n > maxAccountIDLength:
 		msg = fmt.Sprintf("accountId must be at most %d characters", maxAccountIDLength)
 	case strings.TrimSpace(id) != id:
-		// Not trimmed silently: the id is sent as-is to the provider.
 		msg = "accountId must not have leading or trailing spaces"
 	default:
 		return nil
@@ -84,9 +72,7 @@ func ValidateAccountID(id string) *FieldError {
 	return &FieldError{Code: CodeInvalidRequest, Field: "accountId", Message: msg}
 }
 
-// NewTransactionParams is the input of NewTransaction. Amount and Description
-// are pointers to tell "absent" from a zero value: a missing amount is a
-// format error, while amount 0 is a business-rule one.
+// NewTransactionParams is the input of NewTransaction; pointers mean optional.
 type NewTransactionParams struct {
 	ID          string
 	AccountID   string
@@ -97,12 +83,8 @@ type NewTransactionParams struct {
 	CreatedAt   time.Time
 }
 
-// Transaction is an immutable money movement and its outcome. Fields are
-// unexported so the only way to change it is a Mark* method, which returns a
-// new value. Every text it holds is storable in PostgreSQL (ValidText), so an
-// outcome the provider already executed never fails to persist because of
-// its text. Provider data (id, balance, executedAt) exists only in EXECUTED
-// and failure data only outside it, mirroring chk_tx_outcome in the database.
+// Transaction is an immutable money movement and its outcome. Mark* methods
+// return a new value; all text is storable in PostgreSQL.
 type Transaction struct {
 	id             string
 	accountID      string
@@ -121,12 +103,8 @@ type Transaction struct {
 	failureMessage        string
 }
 
-// NewTransaction builds an unresolved transaction after checking the request
-// format only (spec §5.1). It reports every format error at once in a
-// *ValidationError classified as ErrInvalidRequest. Business rules (minimum,
-// debit limit, currency) belong to Policy. createdAt is stored in UTC and
-// truncated to microseconds, the precision PostgreSQL keeps, so what is
-// returned matches what is persisted.
+// NewTransaction builds an unresolved transaction, checking format only.
+// Business rules belong to Policy. createdAt is truncated to PostgreSQL's µs.
 func NewTransaction(p NewTransactionParams) (Transaction, error) {
 	var errs []FieldError
 	invalid := func(field, msg string) {
@@ -253,8 +231,6 @@ func (t Transaction) MarkUnknown(code, message string) (Transaction, error) {
 	return t.markFailure(StatusUnknown, code, message, true)
 }
 
-// markFailure applies any non-EXECUTED outcome. The receiver is a copy, so
-// setting its fields never touches the caller's value.
 func (t Transaction) markFailure(status Status, code, message string, messageRequired bool) (Transaction, error) {
 	if err := t.checkResolvable(); err != nil {
 		return Transaction{}, err
@@ -274,8 +250,6 @@ func (t Transaction) markFailure(status Status, code, message string, messageReq
 	return t, nil
 }
 
-// checkResolvable guards every transition: statuses are final, and only a
-// transaction built by NewTransaction (it has an id) can get an outcome.
 func (t Transaction) checkResolvable() error {
 	if t.IsResolved() {
 		return fmt.Errorf("%w: status is %s", ErrAlreadyResolved, t.status)

@@ -362,11 +362,7 @@ func TestSchema_FR08_RejectsIncoherentRows(t *testing.T) {
 	}
 }
 
-// M-05: every row the outcome CHECK accepts must be rebuildable by
-// scanTransaction, or one such row makes the whole GET page a 500. These rows
-// break (or would be silently changed by) the domain's Mark* rules, so
-// chk_tx_outcome rejects them. NOT NULL is not
-// "present": the repository stores an absent text as NULL, never as ”.
+// M-05: chk_tx_outcome rejects every row scanTransaction could not rebuild.
 func TestSchema_M05_OutcomeCheckMatchesTheDomain(t *testing.T) {
 	resetTable(t)
 	const insert = `
@@ -490,10 +486,7 @@ func TestRepository_FR10_ListFiltersCombined(t *testing.T) {
 
 func TestRepository_FR10_ListOrdersByCreatedAtDescThenIDDesc(t *testing.T) {
 	resetTable(t)
-	// Both indexes already return rows in created_at DESC, id DESC order, so
-	// with an index scan this test would pass even if the query lost its id
-	// tiebreaker. Disabling index scans makes the explicit ORDER BY the only
-	// source of the order.
+	// Disable index scans so only the explicit ORDER BY gives the order.
 	cfg := testPool.Config()
 	for _, param := range []string{"enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan"} {
 		cfg.ConnConfig.RuntimeParams[param] = "off"
@@ -558,11 +551,7 @@ func TestRepository_FR10_ListPaginatesWithOffsetAndLimit(t *testing.T) {
 	}
 }
 
-// TestRepository_H01_ListTimeoutCancelsTheQueryOnTheServer guards the
-// cancellation H-01 relies on, with the pool configured as in production:
-// when the use case's deadline expires, pgx closes the connection and sends
-// PostgreSQL a CancelRequest, so the statement stops on the server and the
-// pool slot is free at once, even while the cause of the slowness persists.
+// H-01: the deadline cancels the statement on the server and frees the slot.
 func TestRepository_H01_ListTimeoutCancelsTheQueryOnTheServer(t *testing.T) {
 	resetTable(t)
 	ctx := context.Background()

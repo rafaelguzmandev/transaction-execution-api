@@ -40,9 +40,7 @@ func invalidAnswer(status int) answer {
 	return answer{status: status, err: invalidResponse(errors.New("bad body"))}
 }
 
-// fakeExchanger stands in for the Client: it returns the current answer and
-// counts the calls. When gate is set, each call blocks until it is closed,
-// so a test can hold probes in flight.
+// fakeExchanger counts calls; when gate is set each call blocks until closed.
 type fakeExchanger struct {
 	mu      sync.Mutex
 	answer  answer
@@ -77,9 +75,7 @@ func (f *fakeExchanger) callCount() int {
 
 const planOpenTimeout = 30 * time.Second
 
-// shortOpenTimeout lets the half-open tests run in real time: gobreaker
-// reads the wall clock and has no clock seam. It is long enough for the
-// assertions made right after opening, short enough to keep tests fast.
+// gobreaker reads the wall clock, so half-open tests use a short real timeout.
 const shortOpenTimeout = 100 * time.Millisecond
 
 func newTestBreaker(t *testing.T, openTimeout time.Duration) (*Breaker, *fakeExchanger, *bytes.Buffer) {
@@ -357,9 +353,7 @@ func TestBreaker_S06_P13_HalfOpenWithoutQuotaFailsFast(t *testing.T) {
 	}
 }
 
-// The breaker wraps the whole call: a connection error retried once by the
-// client is still one failure. If it wrapped each attempt, the 3rd request
-// (6 dials) would already find it open.
+// A connection error retried by the client still counts as one failure.
 func TestBreaker_S05_P12_WrapsTheConnectionRetryAsOneFailure(t *testing.T) {
 	tc := newTestClient(t, "http://"+closedAddr(t), time.Second, nil)
 	b, err := NewBreaker(tc.Client, BreakerConfig{FailureRatio: 0.5, OpenTimeout: planOpenTimeout})
@@ -389,9 +383,7 @@ func TestBreaker_S05_P12_WrapsTheConnectionRetryAsOneFailure(t *testing.T) {
 	}
 }
 
-// End to end through the real client: the HTTP status decides, not whether
-// the client returned an error. A 5xx REJECTED is a valid answer (P-06) but
-// a sick provider; a 4xx REJECTED is a healthy one (P-05).
+// The HTTP status decides: 5xx REJECTED is a failure (P-06), 4xx is not (P-05).
 func TestBreaker_NFR02_RealClientCountsByHTTPStatus(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -12,9 +12,7 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
-// C-01: transactionId and code end up in PostgreSQL text columns. An answer
-// carrying text that cannot be stored (NUL, invalid UTF-8) is invalid
-// (UNKNOWN): the approval or rejection cannot be trusted as received.
+// C-01: unstorable identifiers (NUL, invalid UTF-8) make the answer UNKNOWN.
 func TestClient_FR11_C01_UnstorableIdentifiersAreInvalidResponse(t *testing.T) {
 	tests := []struct {
 		name   string

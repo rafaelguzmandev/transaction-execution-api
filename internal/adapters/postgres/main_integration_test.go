@@ -17,9 +17,7 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/adapters/postgres"
 )
 
-// testPool is shared by every test of the package: starting PostgreSQL once
-// keeps the suite fast, and each test calls resetTable to start clean. Tests
-// in this package therefore do not use t.Parallel.
+// testPool is shared by the package; tests call resetTable and are not parallel.
 var testPool *pgxpool.Pool
 
 func TestMain(m *testing.M) {

@@ -467,9 +467,7 @@ func TestPost_UnexpectedErrorIsAGeneric500WithoutInternals(t *testing.T) {
 	assertJSON(t, rec.Body.Bytes(), `{"type": "/problems/internal-error", "title": "Internal error", "status": 500}`)
 }
 
-// P-13: an open breaker is the same 503 as P-12 plus Retry-After in whole
-// seconds (rounded up). A plain P-12 has no Retry-After: the client could not
-// reach the provider, but we do not know when it will be back.
+// P-13: an open breaker adds Retry-After (rounded up); a plain P-12 does not.
 func TestPost_S06_P13_OpenBreakerIs503WithRetryAfter(t *testing.T) {
 	tests := []struct {
 		name           string

@@ -75,9 +75,7 @@ type fakeRepository struct {
 	FailErr   error
 	Rows      []domain.Transaction
 	ListErr   error
-	// ListBlocks makes List wait until its context ends and return
-	// ctx.Err(), like a query stuck in PostgreSQL that pgx cancels. It
-	// gives up after 5 s so a missing deadline fails instead of hanging.
+	// ListBlocks makes List wait for ctx (max 5 s), like a stuck query.
 	ListBlocks bool
 	log        *eventLog
 
@@ -112,9 +110,7 @@ func (r *fakeRepository) Save(ctx context.Context, tx domain.Transaction) error 
 	return nil
 }
 
-// List behaves like the real repository over Rows: it filters, orders by
-// createdAt DESC, id DESC and applies the page window. It records the filter
-// and page it received, and returns ListErr if set.
+// List filters, orders and pages Rows like the real repository.
 func (r *fakeRepository) List(ctx context.Context, f ListFilter, p Page) ([]domain.Transaction, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

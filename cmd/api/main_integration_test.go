@@ -72,9 +72,7 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// S-25 end to end: real wiring, real PostgreSQL and a provider that answers
-// only after SIGTERM. The row must be persisted through the pool, so the
-// pool can only have been closed after the in-flight request finished.
+// S-25 end to end: the pool closes only after the in-flight request persisted.
 func TestRun_S25_SigtermDuringProviderCallPersistsTheRow(t *testing.T) {
 	dsn := startPostgres(t)
 

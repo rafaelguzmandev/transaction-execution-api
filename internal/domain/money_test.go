@@ -243,9 +243,7 @@ func TestMoney_FR01_UnmarshalJSON(t *testing.T) {
 	}
 }
 
-// encoding/json resolves a JSON null into a nil *Money without calling
-// UnmarshalJSON, so the handler sees a missing amount. When the method is
-// called directly with null, it must still refuse it.
+// encoding/json skips UnmarshalJSON for null; called directly it must refuse it.
 func TestMoney_FR01_UnmarshalJSONRejectsNull(t *testing.T) {
 	var m Money = 7
 	if err := m.UnmarshalJSON([]byte("null")); !errors.Is(err, ErrInvalidMoney) {

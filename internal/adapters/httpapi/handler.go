@@ -15,7 +15,6 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
 )
 
-// maxBodyBytes caps the request body.
 const maxBodyBytes = 1 << 20
 
 // Executor runs POST /transactions (application.Execute).
@@ -34,9 +33,7 @@ type handler struct {
 	logger *slog.Logger
 }
 
-// New returns the HTTP API: the transaction routes wrapped in the access-log
-// and recover middleware. The caller wraps it in WithRequestID. clock only
-// measures request durations. A nil logger discards the logs.
+// New returns the transaction routes with access log and recover middleware.
 func New(exec Executor, list Lister, clock application.Clock, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -47,12 +44,10 @@ func New(exec Executor, list Lister, clock application.Clock, logger *slog.Logge
 	mux.HandleFunc("POST /transactions", h.createTransaction)
 	mux.HandleFunc("GET /transactions", h.listTransactions)
 
-	// The access log is outside recover, so it sees the 500 recover writes.
+	// Access log outside recover so it sees the 500.
 	return withAccessLog(logger, clock, withRecover(logger, mux))
 }
 
-// createTransaction decodes the body and hands it to the use case. All the
-// validation beyond JSON syntax and types lives in the domain.
 func (h *handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeJSON[createTransactionRequest](w, r)
 	if err != nil {
@@ -81,7 +76,6 @@ func (h *handler) listTransactions(w http.ResponseWriter, r *http.Request) {
 	res, err := h.list.List(r.Context(), q)
 	if err != nil {
 		if errors.Is(err, application.ErrQueryTimeout) {
-			// Mapped to a 503, but still worth an operator's attention.
 			h.loggerFor(r.Context()).Warn("list query timed out", "error", err)
 		}
 		h.writeError(w, r, err, domain.Transaction{})
@@ -90,32 +84,27 @@ func (h *handler) listTransactions(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, r, http.StatusOK, newPageResponse(res))
 }
 
-// Errors of the body itself, before any field is looked at.
 var (
 	errBodyNotObject = errors.New("request body must be a single JSON object")
 	errBodyTooLarge  = errors.New("request body must not exceed 1 MiB")
 	errBodyNotUTF8   = errors.New("request body must be valid UTF-8")
 )
 
-// decodeJSON decodes exactly one JSON object as a T, rejecting invalid UTF-8,
-// unknown fields, trailing data and bodies over maxBodyBytes. Errors are returned as a format
-// *domain.ValidationError so they map to 400 like any other.
+// decodeJSON strictly decodes exactly one JSON object; errors map to 400.
 func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	var zero T
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
 		return zero, bodyError(err)
 	}
-	// encoding/json would silently replace invalid UTF-8 with U+FFFD, so the
-	// text stored would not be the text received.
+	// encoding/json would silently replace invalid UTF-8 with U+FFFD.
 	if !utf8.Valid(raw) {
 		return zero, bodyError(errBodyNotUTF8)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
-	// Decoding into a pointer tells a JSON null (pointer left nil) from an
-	// object: encoding/json would silently accept null into a struct.
+	// A pointer tells a JSON null from an object.
 	var dst *T
 	if err := dec.Decode(&dst); err != nil {
 		return zero, bodyError(err)
@@ -123,15 +112,14 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	if dst == nil {
 		return zero, bodyError(errBodyNotObject)
 	}
-	// A second Decode must hit EOF: anything else is a second value or garbage.
+	// Reject trailing data.
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return zero, bodyError(errBodyNotObject)
 	}
 	return *dst, nil
 }
 
-// bodyError turns a decoding error into a field error with a fixed message:
-// the decoder's own text names Go types and must not reach the client.
+// bodyError uses fixed messages: the decoder's text names Go types.
 func bodyError(err error) error {
 	field, msg := "", errBodyNotObject.Error()
 
@@ -146,10 +134,8 @@ func bodyError(err error) error {
 	case errors.Is(err, errBodyNotUTF8):
 		msg = errBodyNotUTF8.Error()
 	case errors.Is(err, domain.ErrInvalidMoney):
-		// Money is only used by amount; its own message is generic.
 		field, msg = "amount", "amount must be a JSON number without exponent and with at most 2 decimals"
 	case errors.As(err, &typeErr) && typeErr.Field != "":
-		// Every request field but amount (handled above) is a string.
 		field, msg = typeErr.Field, typeErr.Field+" must be a string"
 	case unknownField(err, &unknownFn):
 		field, msg = unknownFn, "unknown field "+unknownFn
@@ -160,8 +146,7 @@ func bodyError(err error) error {
 	}
 }
 
-// unknownField extracts the name from the error of DisallowUnknownFields,
-// which encoding/json only exposes as text: `json: unknown field "x"`.
+// unknownField parses `json: unknown field "x"`; encoding/json has no typed error.
 func unknownField(err error, name *string) bool {
 	rest, ok := strings.CutPrefix(err.Error(), `json: unknown field "`)
 	if !ok {
@@ -178,7 +163,6 @@ func (h *handler) writeJSON(w http.ResponseWriter, r *http.Request, status int, 
 func writeBody(w http.ResponseWriter, logger *slog.Logger, status int, contentType string, v any) {
 	body, err := json.Marshal(v)
 	if err != nil {
-		// Only reachable through a programming error in the DTOs.
 		logger.Error("encode response", "error", err)
 		status, contentType, body = http.StatusInternalServerError, problemContentType, internalProblemBody
 	}
@@ -189,7 +173,6 @@ func writeBody(w http.ResponseWriter, logger *slog.Logger, status int, contentTy
 	}
 }
 
-// loggerFor returns the base logger with the request id of ctx.
 func (h *handler) loggerFor(ctx context.Context) *slog.Logger {
 	return withRequestIDAttr(ctx, h.logger)
 }

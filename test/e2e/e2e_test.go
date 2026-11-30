@@ -19,26 +19,14 @@ import (
 	"time"
 )
 
-// Execution order and the circuit breaker.
-//
-// The tests below run sequentially, in the order they are declared (Go runs
-// the top-level tests of a file in source order and none calls t.Parallel).
-// The order is fixed on purpose: the circuit breaker (T17, an extension)
-// opens after 5 consecutive provider failures and then answers 503 to every
-// account for 30 s. Of these scenarios only S-04 (timeout) counts as a
-// provider failure; S-02 is a 4xx rejection, which the breaker treats as a
-// provider success (spec §6.3). So the suite never chains more than one
-// failure (the limit is two) and passes the same with or without a breaker.
-// A new scenario that hits acc-timeout or acc-provider-error must keep that
-// limit, placing a successful call between failures if needed.
+// Tests run in source order. Only S-04 counts as a breaker failure, so the
+// suite never chains enough failures to open it; keep it that way.
 
 const (
 	defaultAPIURL      = "http://localhost:8080"
 	defaultWireMockURL = "http://localhost:8081"
 
-	// requestTimeout bounds every call. S-04 waits for PROVIDER_TIMEOUT (3 s
-	// in compose); the mock answers only after 10 s, so a response within
-	// this bound also shows the API did not wait for the mock.
+	// The mock answers S-04 after 10 s, so this also proves the API did not wait.
 	requestTimeout = 8 * time.Second
 
 	// Fixed accounts that select a WireMock scenario (deploy/wiremock/mappings).
@@ -64,9 +52,7 @@ type stack struct {
 	client   *http.Client
 }
 
-// newStack points at the running stack and fails fast, with a hint, if the
-// API is not ready. It does not wait: `make e2e` starts compose with --wait,
-// so the healthchecks already passed.
+// newStack fails fast if the API is not ready (`make e2e` uses --wait).
 func newStack(t *testing.T) stack {
 	t.Helper()
 	s := stack{
@@ -197,9 +183,7 @@ func TestE2E_S08_FR03_FR06_MinimumAmountBoundary(t *testing.T) {
 
 func TestE2E_S02_FR11_InsufficientFundsIsRejectedAndPersisted(t *testing.T) {
 	s := newStack(t)
-	// The mock selects the scenario by this fixed account, so earlier runs
-	// against the same stack may have left rows and journal entries: the
-	// test counts calls as a delta and looks for its own transaction id.
+	// Earlier runs may have left calls: count a delta.
 	callsBefore := len(s.providerRequests(t, accountInsufficientFunds))
 
 	status, _, tx := s.post(t, `{"accountId":"`+accountInsufficientFunds+`","type":"DEBIT","amount":500.00,"currency":"MXN"}`)
@@ -249,9 +233,7 @@ func TestE2E_S04_FR11_TimeoutIsUnknownAndNotRetried(t *testing.T) {
 	embedded, _ := body["transaction"].(map[string]any)
 	wantValues(t, embedded, map[string]any{"id": id, "status": "UNKNOWN", "failureCode": "PROVIDER_TIMEOUT"})
 
-	// UNKNOWN is never retried: the provider saw exactly one request. The
-	// mock logs it in its journal on arrival, before its 10 s delay, so the
-	// count is already final when the API answers.
+	// UNKNOWN is never retried: exactly one request reached the mock.
 	if n := len(s.providerRequests(t, accountTimeout)) - callsBefore; n != 1 {
 		t.Errorf("provider calls = %d, want 1 (no retry after a timeout)", n)
 	}
@@ -322,9 +304,7 @@ func (s stack) findByID(t *testing.T, q url.Values, id any) map[string]any {
 	return found
 }
 
-// providerRequests returns the bodies the mock received for an account. It
-// reads WireMock's built-in request journal (admin API), which is not part
-// of the provider contract and needs no change to the mappings.
+// providerRequests reads WireMock's request journal (admin API).
 func (s stack) providerRequests(t *testing.T, accountID string) []map[string]any {
 	t.Helper()
 	pattern, err := json.Marshal(map[string]any{

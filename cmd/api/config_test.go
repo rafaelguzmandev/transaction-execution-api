@@ -217,12 +217,8 @@ func withVars(extra map[string]string) map[string]string {
 	return vars
 }
 
-// H-02: positive durations are not enough. With the server limits of main
-// (ReadTimeout 5 s, WriteTimeout 15 s) a request takes up to
-// 5 s (body) + provider worst case + 5 s (persistence) + 0.5 s (response),
-// and that must stay below WriteTimeout, which must stay below
-// SHUTDOWN_TIMEOUT. With 1 retry the largest PROVIDER_TIMEOUT is just
-// under 15 - 0.5 - 5 - 5 - 1.075 = 3.425 s.
+// H-02: body + provider worst case + persistence + response must fit in
+// WriteTimeout, and WriteTimeout in SHUTDOWN_TIMEOUT.
 func TestLoadConfig_H02_RejectsInconsistentTimeoutBudget(t *testing.T) {
 	tests := []struct {
 		name string

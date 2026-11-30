@@ -487,9 +487,7 @@ func TestExecute_S13_PersistenceErrorReturnsTheExecutedTransaction(t *testing.T)
 	}
 }
 
-// ADR-0005: if the client disconnects after the money moved, the row is
-// still written. Both calls get a context detached from the request's
-// cancellation, with their own deadline, that still carries its values.
+// ADR-0005: provider and save contexts ignore client cancellation but keep values.
 func TestExecute_NFR02_ProviderAndSaveUseDetachedContextsWithOwnDeadline(t *testing.T) {
 	h := newHarness(t, approved(), nil)
 	parent, cancel := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, "req-1"))
@@ -575,9 +573,7 @@ func TestNewExecute_NFR02_PersistenceDefaults(t *testing.T) {
 	}
 }
 
-// ADR-0005: an INSERT that fails fast (connection refused, a restarting
-// server) must not burn its 2 retries in ~100 ms. The waits grow, so the
-// attempts cover a short database blip instead of three instants in a row.
+// ADR-0005: the save backoff grows so retries span a short database blip.
 func TestExecute_S13_NFR02_SaveBackoffGrowsBetweenRetries(t *testing.T) {
 	h := newHarness(t, approved(), nil)
 	h.uc.saveBackoffs = []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
@@ -594,9 +590,7 @@ func TestExecute_S13_NFR02_SaveBackoffGrowsBetweenRetries(t *testing.T) {
 	}
 }
 
-// P-13: the breaker's error is an ErrProviderUnavailable, so the transaction
-// is FAILED and persisted like P-12, and the error keeps its RetryAfter for
-// the handler's Retry-After header.
+// P-13: an open breaker is persisted as FAILED and keeps its RetryAfter.
 func TestExecute_S06_P13_OpenBreakerIsPersistedAsFailedWithRetryAfter(t *testing.T) {
 	h := newHarness(t, ProviderResult{}, &CircuitOpenError{RetryAfter: 30 * time.Second})
 

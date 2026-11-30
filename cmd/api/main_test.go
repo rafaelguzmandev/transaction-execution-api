@@ -146,10 +146,8 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// S-25: SIGTERM arrives while the provider call is in flight. The server
-// stops accepting connections, the request still finishes and its row is
-// persisted, and only then does serve return, which is when run closes the
-// pool.
+// S-25: SIGTERM during the provider call; the request still finishes and
+// persists before serve returns.
 func TestServe_S25_ShutdownWaitsForInFlightTransaction(t *testing.T) {
 	app := newTestApp(pinger{})
 	ln := listen(t)
@@ -334,9 +332,7 @@ func TestNewHandler_NFR03_EveryRouteGetsItsOwnRequestID(t *testing.T) {
 	}
 }
 
-// ADR-0005: pgx has no connect timeout by default, so a database that
-// swallows the SYN would spend the whole SaveDeadline on the first INSERT
-// and leave no time to retry. A connect_timeout in DATABASE_URL still wins.
+// ADR-0005: pgx has no default connect timeout; DATABASE_URL still wins.
 func TestOpenPool_NFR02_BoundsConnecting(t *testing.T) {
 	tests := []struct {
 		name string

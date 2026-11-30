@@ -411,9 +411,7 @@ func TestList_FR10_H01_RejectsPagesBeyondMaxDepth(t *testing.T) {
 	}
 }
 
-// M-01: (page-1) × limit used to overflow int64 into a negative OFFSET that
-// PostgreSQL rejected with a 500. The bound is checked by division, so no
-// product is ever computed for an out-of-range page.
+// M-01: an overflowing page is rejected without computing the product.
 func TestList_FR10_M01_S16_RejectsOverflowingPage(t *testing.T) {
 	for _, limit := range []int{1, 20, 100} {
 		t.Run(fmt.Sprintf("page=MaxInt64,limit=%d", limit), func(t *testing.T) {

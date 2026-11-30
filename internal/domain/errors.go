@@ -8,8 +8,7 @@ import (
 // ErrInvalidRequest classifies a ValidationError as a format error (HTTP 400).
 var ErrInvalidRequest = errors.New("invalid request")
 
-// ErrBusinessRule classifies a ValidationError as a business-rule violation
-// (HTTP 422): the request is well formed but must not be executed.
+// ErrBusinessRule classifies a ValidationError as a business-rule violation (HTTP 422).
 var ErrBusinessRule = errors.New("business rule violation")
 
 // CodeInvalidRequest is the FieldError code of every format error.
@@ -22,9 +21,8 @@ type FieldError struct {
 	Message string
 }
 
-// ValidationError carries every problem found in a request, so the client can
-// fix them all at once. Kind tells format errors from business-rule errors and
-// is what errors.Is matches against.
+// ValidationError carries every problem found in a request; Kind is what
+// errors.Is matches.
 type ValidationError struct {
 	Kind   error
 	Errors []FieldError
@@ -38,5 +36,5 @@ func (e *ValidationError) Error() string {
 	return e.Kind.Error() + ": " + strings.Join(parts, "; ")
 }
 
-// Unwrap exposes Kind so callers can use errors.Is(err, ErrInvalidRequest).
+// Unwrap returns Kind.
 func (e *ValidationError) Unwrap() error { return e.Kind }

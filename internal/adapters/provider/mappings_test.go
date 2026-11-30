@@ -17,9 +17,7 @@ import (
 // mappingsDir holds the WireMock mappings that compose mounts as the mock.
 const mappingsDir = "../../../deploy/wiremock/mappings"
 
-// wiremockMapping lists the only keys a mapping may use. It is decoded with
-// DisallowUnknownFields, so anything else (an extra header matcher, a
-// transformer, a second endpoint pattern) fails the test.
+// wiremockMapping is decoded strictly: any extra key fails the test.
 type wiremockMapping struct {
 	Name     string `json:"name"`
 	Priority int    `json:"priority"`
@@ -41,10 +39,7 @@ type wiremockMapping struct {
 	} `json:"response"`
 }
 
-// TestMappings_FR13_ProviderMockMatchesTheChallengeContract pins the mock to
-// the challenge: one endpoint, scenarios selected only by accountId, response
-// bodies with exactly the challenge's fields (identical where the challenge
-// gives the body) and answers this client classifies as the README promises.
+// FR-13: one endpoint, scenarios by accountId, bodies with the challenge's fields.
 func TestMappings_FR13_ProviderMockMatchesTheChallengeContract(t *testing.T) {
 	// The provider timeout of plan §8 (3 s) plus the connection-only retry.
 	worstCase := WorstCase(3*time.Second, 1)

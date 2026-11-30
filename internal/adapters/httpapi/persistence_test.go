@@ -40,9 +40,7 @@ type fixedID string
 
 func (id fixedID) NewID() string { return string(id) }
 
-// S-24 through the real use case: the 500 body stays the PERSISTENCE_FAILED
-// contract, with nothing internal, while the ERROR log keeps our id and the
-// provider error needed to reconcile the movement.
+// S-24: the 500 body leaks nothing; the ERROR log keeps what reconciliation needs.
 func TestLogs_S24_PersistenceFailureIsLoggedWithoutLeakingInternals(t *testing.T) {
 	gateway, repo := &invalidApprovalGateway{}, &downRepository{}
 	clock := fixedClock{t: challengeCreatedAt}

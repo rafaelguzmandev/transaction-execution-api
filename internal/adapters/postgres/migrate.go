@@ -14,9 +14,7 @@ import (
 //go:embed migrations/*.sql
 var embeddedMigrations embed.FS
 
-// Migrate applies every pending migration embedded in the binary. goose works
-// on database/sql, so it gets a *sql.DB that borrows connections from pool;
-// closing that *sql.DB does not close the pool.
+// Migrate applies the embedded migrations; closing the *sql.DB leaves pool open.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	migrations, err := fs.Sub(embeddedMigrations, "migrations")
 	if err != nil {

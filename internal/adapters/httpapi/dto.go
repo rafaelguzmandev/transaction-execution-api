@@ -10,8 +10,6 @@ import (
 )
 
 // createTransactionRequest is the body of POST /transactions (spec §5.1).
-// Amount uses *domain.Money so the number is parsed from its exact text,
-// never through float64, and a missing amount stays distinguishable from 0.
 type createTransactionRequest struct {
 	AccountID   string        `json:"accountId"`
 	Type        string        `json:"type"`
@@ -30,9 +28,8 @@ func (r createTransactionRequest) command() application.ExecuteCommand {
 	}
 }
 
-// transactionResponse is a transaction as the API returns it. The 10 fields
-// of FR-09 have no omitempty: nullable ones are written as null. Only the
-// failure fields, an extension, are omitted when empty.
+// transactionResponse is the API transaction; only the failure fields
+// (an extension) are omitted when empty.
 type transactionResponse struct {
 	ID                    string        `json:"id"`
 	AccountID             string        `json:"accountId"`
@@ -63,7 +60,6 @@ func newTransactionResponse(tx domain.Transaction) transactionResponse {
 	if d, ok := tx.Description(); ok {
 		res.Description = &d
 	}
-	// The domain only holds provider data for EXECUTED (spec §5.1).
 	if id := tx.ProviderTransactionID(); id != "" {
 		res.ProviderTransactionID = &id
 	}
@@ -82,7 +78,6 @@ type pageResponse struct {
 }
 
 func newPageResponse(res application.ListResult) pageResponse {
-	// Never nil, so an empty page is "data": [] and not null.
 	data := make([]transactionResponse, 0, len(res.Items))
 	for _, tx := range res.Items {
 		data = append(data, newTransactionResponse(tx))
@@ -90,10 +85,7 @@ func newPageResponse(res application.ListResult) pageResponse {
 	return pageResponse{Data: data, Page: res.Page, Limit: res.Limit, HasNext: res.HasNext}
 }
 
-// parseListQuery reads the GET /transactions parameters. It only rejects
-// non-integers for page and limit; ranges and enums are validated by the use
-// case. A repeated parameter uses its first value, and unknown ones are
-// ignored.
+// parseListQuery only rejects non-integers; the use case validates the rest.
 func parseListQuery(values url.Values) (application.ListQuery, error) {
 	var (
 		q    application.ListQuery
@@ -102,7 +94,6 @@ func parseListQuery(values url.Values) (application.ListQuery, error) {
 	invalid := func(field, msg string) {
 		errs = append(errs, domain.FieldError{Code: domain.CodeInvalidRequest, Field: field, Message: msg})
 	}
-	// single returns the parameter's first value, or nil if absent.
 	single := func(name string) *string {
 		if !values.Has(name) {
 			return nil

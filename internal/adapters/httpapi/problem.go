@@ -14,8 +14,6 @@ import (
 
 const problemContentType = "application/problem+json"
 
-// codeQueryTimeout is the code of the 503 of a GET /transactions query
-// cancelled by its deadline.
 const codeQueryTimeout = "QUERY_TIMEOUT"
 
 // problem is an RFC 9457 problem detail with the extensions of spec §8.
@@ -29,12 +27,10 @@ type problem struct {
 	TransactionStatus     string       `json:"transactionStatus,omitempty"`
 	ProviderTransactionID string       `json:"providerTransactionId,omitempty"`
 	Errors                []fieldError `json:"errors,omitempty"`
-	// Transaction is the persisted FAILED or UNKNOWN transaction of a
-	// 502/503/504, so the client gets it with its status like on a 201.
+	// Transaction is the persisted FAILED or UNKNOWN transaction.
 	Transaction *transactionResponse `json:"transaction,omitempty"`
 
-	// retryAfter becomes the Retry-After header, not part of the body.
-	retryAfter time.Duration
+	retryAfter time.Duration // Retry-After header, not body
 }
 
 type fieldError struct {
@@ -43,21 +39,13 @@ type fieldError struct {
 	Message string `json:"message"`
 }
 
-// internalProblemBody is the generic 500: no detail, nothing internal.
 var internalProblemBody = []byte(`{"type":"/problems/internal-error","title":"Internal error","status":500}`)
 
-// persistenceDetail is the detail of PERSISTENCE_FAILED (spec §6.4). It is
-// the same for every status on purpose: "do not retry automatically" is safe
-// for all of them, and transactionStatus tells the client which one it was.
+// persistenceDetail is the PERSISTENCE_FAILED detail (spec §6.4).
 const persistenceDetail = "The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId."
 
-// problemFor is the only place where errors become HTTP statuses. tx is the
-// transaction the use case returned with err (zero if none).
-//
-// The order matters: PERSISTENCE_FAILED prevails over provider errors
-// (spec §6.4), and the uncertain provider errors are checked before
-// ErrProviderUnavailable, so an UNKNOWN can never be answered with a 503,
-// which tells the client that retrying is safe.
+// problemFor is the only place where errors become HTTP statuses. Order
+// matters: persistence first, then uncertain errors before unavailable.
 func problemFor(err error, tx domain.Transaction) (problem, bool) {
 	var verr *domain.ValidationError
 	switch {
@@ -86,15 +74,12 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 			Code:   application.FailureCodeProviderUnavailable, TransactionID: tx.ID(),
 			Transaction: persistedTransaction(tx),
 		}
-		// Only an open breaker knows when it is worth trying again.
 		var open *application.CircuitOpenError
 		if errors.As(err, &open) {
 			p.retryAfter = open.RetryAfter
 		}
 		return p, true
 	case errors.Is(err, application.ErrQueryTimeout):
-		// A read that changed nothing: unlike the provider errors above,
-		// retrying it is always safe.
 		return problem{
 			Type: "/problems/query-timeout", Title: "Query timeout", Status: http.StatusServiceUnavailable,
 			Detail: "The query did not complete in time. It is safe to retry; narrowing the filters or the page depth makes it cheaper.",
@@ -105,8 +90,6 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 	}
 }
 
-// persistedTransaction is the body of tx for a provider-error problem, or
-// nil if the use case returned no resolved transaction.
 func persistedTransaction(tx domain.Transaction) *transactionResponse {
 	if !tx.IsResolved() {
 		return nil
@@ -133,7 +116,6 @@ func validationProblem(verr *domain.ValidationError) problem {
 }
 
 func persistenceProblem(tx domain.Transaction) problem {
-	// ProviderTransactionID is empty, and omitted, unless EXECUTED.
 	return problem{
 		Type: "/problems/persistence-failed", Title: "Transaction could not be recorded", Status: http.StatusInternalServerError,
 		Detail: persistenceDetail, Code: "PERSISTENCE_FAILED",
@@ -142,8 +124,7 @@ func persistenceProblem(tx domain.Transaction) problem {
 	}
 }
 
-// writeError writes err as problem+json. Errors without a known mapping are
-// logged and answered with a generic 500 that reveals nothing internal.
+// writeError writes err as problem+json; unknown errors become a generic 500.
 func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error, tx domain.Transaction) {
 	logger := h.loggerFor(r.Context())
 	p, ok := problemFor(err, tx)
@@ -158,9 +139,7 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error, 
 	writeBody(w, logger, p.Status, problemContentType, p)
 }
 
-// retryAfterSeconds formats d as the delay-seconds of Retry-After (RFC 9110
-// §10.2.3), rounded up so the client never retries before the breaker can
-// let it through.
+// retryAfterSeconds rounds up so the client never retries too early.
 func retryAfterSeconds(d time.Duration) string {
 	return strconv.FormatInt(int64((d+time.Second-1)/time.Second), 10)
 }
@@ -173,13 +152,11 @@ func writeInternalError(w http.ResponseWriter, logger *slog.Logger) {
 	}
 }
 
-// logOutcome logs a resolved transaction with its correlation ids
-// Never description nor bodies.
+// logOutcome logs a resolved transaction; never description nor bodies.
 func (h *handler) logOutcome(ctx context.Context, tx domain.Transaction, err error) {
 	logger := h.loggerFor(ctx)
 
 	if errors.Is(err, application.ErrPersistence) {
-		// spec §6.4: everything needed to reconcile by hand.
 		logger.Error("transaction could not be recorded",
 			"transaction_id", tx.ID(),
 			"account_id", tx.AccountID(),

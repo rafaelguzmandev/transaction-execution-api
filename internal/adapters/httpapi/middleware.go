@@ -16,20 +16,15 @@ const requestIDHeader = "X-Request-Id"
 
 type requestIDKey struct{}
 
-// WithRequestID gives every request a new id, exposed in the context (for
-// the logs) and in the X-Request-Id response header. The id is always ours:
-// an incoming header is ignored, so nothing the client sends reaches the
-// logs. Apply it once, around every route.
+// WithRequestID gives every request a new X-Request-Id; incoming ones are ignored.
 func WithRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 26 random base32 characters (130 bits).
 		id := rand.Text()
 		w.Header().Set(requestIDHeader, id)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id)))
 	})
 }
 
-// withRequestIDAttr adds the request id of ctx, if any, to logger.
 func withRequestIDAttr(ctx context.Context, logger *slog.Logger) *slog.Logger {
 	if id, ok := ctx.Value(requestIDKey{}).(string); ok {
 		return logger.With("request_id", id)
@@ -37,8 +32,7 @@ func withRequestIDAttr(ctx context.Context, logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
-// withAccessLog writes one line per request with its status and duration.
-// It logs the path only: neither the query string nor any body.
+// withAccessLog logs the path only: no query string, no body.
 func withAccessLog(logger *slog.Logger, clock application.Clock, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := clock.Now()
@@ -52,8 +46,6 @@ func withAccessLog(logger *slog.Logger, clock application.Clock, next http.Handl
 	})
 }
 
-// withRecover turns a panic into a generic 500 and logs it with its stack,
-// so one broken request does not take the process down.
 func withRecover(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w}
@@ -62,7 +54,6 @@ func withRecover(logger *slog.Logger, next http.Handler) http.Handler {
 			if p == nil {
 				return
 			}
-			// net/http's own signal to abort the response: let it through.
 			if err, ok := p.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 				panic(p)
 			}
@@ -76,7 +67,6 @@ func withRecover(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-// statusRecorder remembers the status written through it.
 type statusRecorder struct {
 	http.ResponseWriter
 	status      int
@@ -97,7 +87,7 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// Unwrap lets http.ResponseController reach the underlying writer.
+// Unwrap returns the underlying writer.
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) statusCode() int {

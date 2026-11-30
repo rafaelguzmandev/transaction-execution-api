@@ -9,35 +9,29 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
 )
 
-// Failure codes stored for FAILED and UNKNOWN transactions (spec §6.1). A
-// REJECTED transaction stores the provider's own code instead.
+// Failure codes for FAILED and UNKNOWN transactions (spec §6.1).
 const (
 	FailureCodeProviderUnavailable     = "PROVIDER_UNAVAILABLE"
 	FailureCodeProviderTimeout         = "PROVIDER_TIMEOUT"
 	FailureCodeProviderInvalidResponse = "PROVIDER_INVALID_RESPONSE"
 )
 
-// Failure messages are fixed texts: the underlying error may hold internal
-// details (addresses, decode errors) that must not reach the client.
+// Fixed texts: the underlying error may leak internal details.
 const (
 	failureMessageUnavailable     = "The provider could not be reached; the transaction was not executed."
 	failureMessageTimeout         = "The provider did not respond in time and may have executed the transaction."
 	failureMessageInvalidResponse = "The provider returned an invalid response and may have executed the transaction."
 )
 
-// SaveDeadline bounds persisting one outcome, INSERT retries and backoffs
-// included. main counts it in the request time budget.
+// SaveDeadline bounds persisting one outcome, retries included.
 const SaveDeadline = 5 * time.Second
 
-// defaultSaveBackoffs are the waits before each of the 2 INSERT retries.
-// They grow so the attempts span ~0.5 s and ride out a short database blip;
-// a real failover outlasts SaveDeadline and ends in PERSISTENCE_FAILED.
+// defaultSaveBackoffs are the waits before each INSERT retry.
 func defaultSaveBackoffs() []time.Duration {
 	return []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
 }
 
-// ExecuteCommand is the input of POST /transactions, already decoded from
-// JSON. Amount and Description are pointers to tell "absent" from zero.
+// ExecuteCommand is the decoded POST /transactions body; pointers mean optional.
 type ExecuteCommand struct {
 	AccountID   string
 	Type        domain.Type
@@ -46,8 +40,7 @@ type ExecuteCommand struct {
 	Description *string
 }
 
-// Execute is the POST /transactions use case (FR-02): validate the format,
-// check the business rules, call the provider, persist the outcome, respond.
+// Execute is the POST /transactions use case (FR-02).
 type Execute struct {
 	provider ProviderGateway
 	repo     TransactionRepository
@@ -57,16 +50,12 @@ type Execute struct {
 
 	providerDeadline time.Duration
 	saveDeadline     time.Duration
-	// saveBackoffs holds one wait per INSERT retry: its length is the
-	// number of retries.
-	saveBackoffs []time.Duration
-	// saveWait is the backoff sleep; a test seam.
-	saveWait func(ctx context.Context, d time.Duration) bool
+	saveBackoffs     []time.Duration
+	saveWait         func(ctx context.Context, d time.Duration) bool
 }
 
 // NewExecute builds the use case. providerDeadline bounds the whole provider
-// call, including the gateway's own safe retries, so it must be at least the
-// gateway's worst case (provider.WorstCase); it is a safety net, not the per-try timeout.
+// call and must be at least provider.WorstCase.
 func NewExecute(
 	provider ProviderGateway,
 	repo TransactionRepository,
@@ -88,18 +77,13 @@ func NewExecute(
 	}
 }
 
-// Execute runs one transaction. The return contract is:
-//   - (zero, *domain.ValidationError): format (400) or business rules (422);
-//     the provider was not called and nothing was persisted.
-//   - (tx, nil): EXECUTED or REJECTED, persisted (201).
-//   - (tx, err wrapping a provider sentinel): FAILED or UNKNOWN, persisted
-//     (503 / 504 / 502).
-//   - (tx, *PersistenceError): the outcome in tx could not be saved (500).
-//     It prevails: err matches ErrPersistence and no provider sentinel; the
-//     provider error and id travel in its fields for the log.
+// Execute runs one transaction. It returns:
+//   - (zero, *domain.ValidationError): 400/422, provider not called.
+//   - (tx, nil): EXECUTED or REJECTED (201).
+//   - (tx, provider error): FAILED or UNKNOWN (503/504/502).
+//   - (tx, *PersistenceError): outcome not saved (500); it prevails.
 func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Transaction, error) {
-	// The id exists before the provider is called, so every INSERT retry
-	// reuses the same primary key.
+	// The id exists before the provider call so INSERT retries reuse it.
 	id := uc.ids.NewID()
 	createdAt := uc.clock.Now()
 
@@ -123,7 +107,6 @@ func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Tran
 
 	resolved, outcomeErr := resolve(tx, result, providerErr)
 	if !resolved.IsResolved() {
-		// Only reachable through a programming error in resolve.
 		return domain.Transaction{}, fmt.Errorf("execute transaction %s: %w", tx.ID(), outcomeErr)
 	}
 
@@ -133,41 +116,31 @@ func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Tran
 	return resolved, outcomeErr
 }
 
-// callProvider detaches the call from the client's cancellation: once the
-// request may be on its way, a client disconnect must not hide its outcome.
-// Values (request id) are kept for logs.
+// callProvider ignores client cancellation: a disconnect must not hide the outcome.
 func (uc *Execute) callProvider(ctx context.Context, tx domain.Transaction) (ProviderResult, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uc.providerDeadline)
 	defer cancel()
 	return uc.provider.Execute(ctx, NewProviderRequest(tx))
 }
 
-// resolve applies the provider answer to tx (spec §6.3). It returns nil for
-// EXECUTED and REJECTED, or an error wrapping the provider sentinel the
-// handler maps to HTTP for FAILED and UNKNOWN. When in doubt it chooses
-// UNKNOWN: it never assumes the money did not move.
+// resolve applies the provider answer to tx (spec §6.3). When in doubt it
+// chooses UNKNOWN.
 func resolve(tx domain.Transaction, res ProviderResult, providerErr error) (domain.Transaction, error) {
 	if providerErr == nil {
 		resolved, err := applyResult(tx, res)
 		if err == nil {
 			return resolved, nil
 		}
-		// The gateway promised a checked answer; a broken one may still
-		// mean the provider executed it.
 		providerErr = fmt.Errorf("%w: %w", ErrProviderInvalidResponse, err)
 	} else if res.Outcome != "" {
-		// An answer and an error at once is a contradiction.
 		providerErr = fmt.Errorf("%w: provider returned %s together with error: %s",
 			ErrProviderInvalidResponse, res.Outcome, providerErr.Error())
 	}
 	return resolveFailure(tx, providerErr)
 }
 
-// resolveFailure stores a technical provider error as FAILED or UNKNOWN and
-// returns the error the handler maps to HTTP. Uncertain errors are checked
-// first, so an error that matches both "never sent" and "maybe executed"
-// ends up UNKNOWN; problemFor checks them in the same order, so it is never
-// answered with a 503.
+// resolveFailure maps a provider error to FAILED or UNKNOWN. Uncertain
+// errors are checked first so an ambiguous error ends up UNKNOWN.
 func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transaction, error) {
 	var (
 		resolved domain.Transaction
@@ -181,7 +154,6 @@ func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transactio
 	case errors.Is(providerErr, ErrProviderUnavailable):
 		resolved, err = tx.MarkFailed(FailureCodeProviderUnavailable, failureMessageUnavailable)
 	default:
-		// An error the gateway did not classify: we cannot tell where it failed.
 		resolved, err = tx.MarkUnknown(FailureCodeProviderInvalidResponse, failureMessageInvalidResponse)
 		providerErr = fmt.Errorf("%w: %w", ErrProviderInvalidResponse, providerErr)
 	}
@@ -191,7 +163,6 @@ func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transactio
 	return resolved, providerErr
 }
 
-// applyResult turns a confirmed provider answer into EXECUTED or REJECTED.
 func applyResult(tx domain.Transaction, res ProviderResult) (domain.Transaction, error) {
 	switch res.Outcome {
 	case OutcomeApproved:
@@ -203,11 +174,7 @@ func applyResult(tx domain.Transaction, res ProviderResult) (domain.Transaction,
 	}
 }
 
-// save persists tx with one retry per saveBackoffs entry, all with the same
-// id and inside one saveDeadline, on a context detached from the client.
-// It returns the cause of the last failure; Execute wraps it.
-// The repository's Save is idempotent on the id, so a retry after an INSERT
-// that did commit is harmless.
+// save retries the INSERT with the same id; Save is idempotent on it.
 func (uc *Execute) save(ctx context.Context, tx domain.Transaction) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uc.saveDeadline)
 	defer cancel()
@@ -222,7 +189,6 @@ func (uc *Execute) save(ctx context.Context, tx domain.Transaction) error {
 	return err
 }
 
-// wait sleeps for d, or returns false as soon as ctx is done.
 func wait(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()

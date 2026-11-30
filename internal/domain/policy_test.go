@@ -163,10 +163,7 @@ func TestPolicy_FR03_FR04_LimitsAreConfigurable(t *testing.T) {
 	}
 }
 
-// TestDomain_ImportsOnlyStdlib enforces constitution §5: Policy and the rest
-// of the domain must not depend on HTTP clients, databases or any adapter.
-// A non-stdlib import path has a dot in its first element (github.com/...)
-// or starts with the module path.
+// TestDomain_ImportsOnlyStdlib enforces constitution §5.
 func TestDomain_ImportsOnlyStdlib(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {

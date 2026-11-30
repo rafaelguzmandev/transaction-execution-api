@@ -197,9 +197,7 @@ func unknownTx(t *testing.T, code string) domain.Transaction {
 	return tx
 }
 
-// assertJSON fails unless got is a JSON object with exactly the members of
-// want, each with the same raw value (after compacting). Comparing raw text
-// keeps "1500.00" distinct from "1500" and null distinct from absent.
+// assertJSON compares raw values, so "1500.00" ≠ "1500" and null ≠ absent.
 func assertJSON(t *testing.T, got []byte, want string) {
 	t.Helper()
 	g, w := rawObject(t, got), rawObject(t, []byte(want))

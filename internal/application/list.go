@@ -14,22 +14,14 @@ const (
 	DefaultPage  = 1
 	DefaultLimit = 20
 	MaxLimit     = 100
-
-	// MaxDepth caps page × limit, the rows a client can page through.
-	// OFFSET walks and discards every skipped row, so its cost grows
-	// linearly with the depth: on 1 M rows the deepest page took 750–860 ms,
-	// while at this depth the common shapes stay under 25 ms (README §10).
+	// MaxDepth caps page × limit: OFFSET cost grows with depth (README §10).
 	MaxDepth = 10_000
 )
 
-// ListTimeout bounds one GET /transactions query. It is independent
-// of SaveDeadline: a slow listing gives its connection back to the pool long
-// before a POST that already executed would run out of time to persist.
+// ListTimeout bounds one GET /transactions query.
 const ListTimeout = 2 * time.Second
 
-// ListQuery is the input of GET /transactions, already parsed from the query
-// string. A nil field means the parameter was absent; a present but invalid
-// value (accountId=, status=FOO, limit=0) is a format error.
+// ListQuery is the parsed GET /transactions query; nil means absent.
 type ListQuery struct {
 	AccountID *string
 	Status    *domain.Status
@@ -38,8 +30,7 @@ type ListQuery struct {
 	Limit     *int
 }
 
-// ListResult is one page of transactions. HasNext tells whether a later page
-// has at least one row; there is no total count on purpose (COUNT(*) cost).
+// ListResult is one page of transactions; there is no total (no COUNT(*)).
 type ListResult struct {
 	Items   []domain.Transaction
 	Page    int
@@ -53,32 +44,23 @@ type List struct {
 	timeout time.Duration
 }
 
-// NewList builds the use case. timeout bounds each repository query
-// (ListTimeout in production) and must be positive.
+// NewList builds the use case; timeout bounds each query.
 func NewList(repo TransactionRepository, timeout time.Duration) *List {
 	return &List{repo: repo, timeout: timeout}
 }
 
-// List validates q, applies the defaults and returns the requested page in
-// createdAt DESC, id DESC order. Invalid parameters return a
-// *domain.ValidationError classified as ErrInvalidRequest (400) listing all
-// of them, and the repository is not called. A query that outlives the
-// use case's timeout returns ErrQueryTimeout.
+// List validates q and returns the page in createdAt DESC, id DESC order.
 func (uc *List) List(ctx context.Context, q ListQuery) (ListResult, error) {
 	filter, page, limit, err := validateListQuery(q)
 	if err != nil {
 		return ListResult{}, err
 	}
 
-	// The request context has no deadline of its own; this one makes the
-	// driver cancel the query and free its pooled connection.
 	qctx, cancel := context.WithTimeout(ctx, uc.timeout)
 	defer cancel()
 	rows, err := uc.repo.List(qctx, filter, pageWindow(page, limit))
 	if err != nil {
-		// Decided on the context, not on the driver's error, whose shape
-		// differs between a cancelled statement and a closed connection. A
-		// caller that went away (context.Canceled) is not our timeout.
+		// Decided on the context: the driver's error shape varies.
 		if errors.Is(qctx.Err(), context.DeadlineExceeded) {
 			return ListResult{}, fmt.Errorf("list transactions: %w: %w", ErrQueryTimeout, err)
 		}
@@ -89,17 +71,13 @@ func (uc *List) List(ctx context.Context, q ListQuery) (ListResult, error) {
 	if hasNext {
 		rows = rows[:limit]
 	}
-	if rows == nil {
-		// So the handler writes "data": [] rather than null.
+	if rows == nil { // "data": [] rather than null
 		rows = []domain.Transaction{}
 	}
 	return ListResult{Items: rows, Page: page, Limit: limit, HasNext: hasNext}, nil
 }
 
-// pageWindow returns the rows to ask the repository for: the offset comes from
-// the requested limit, and one extra row tells whether there is a next page
-// without a COUNT(*). validateListQuery guarantees page × limit ≤ MaxDepth,
-// so the product cannot overflow.
+// pageWindow asks for one extra row to know whether there is a next page.
 func pageWindow(page, limit int) Page {
 	return Page{Offset: (page - 1) * limit, Limit: limit + 1}
 }
@@ -144,10 +122,7 @@ func validateListQuery(q ListQuery) (f ListFilter, page, limit int, err error) {
 			limitOK = false
 		}
 	}
-	// page × limit ≤ MaxDepth, compared as page ≤ MaxDepth / limit: the
-	// product of an arbitrary page would overflow int, the quotient
-	// cannot. With integers this is exact: page·limit ≤ D ⇔ page ≤ ⌊D/limit⌋.
-	// Skipped for an invalid limit, which already has its own error.
+	// Divided instead of multiplied so a huge page cannot overflow.
 	if limitOK && page > MaxDepth/limit {
 		invalid("page", fmt.Sprintf("page * limit must not exceed %d", MaxDepth))
 	}

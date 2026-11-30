@@ -8,24 +8,17 @@ import (
 	"strings"
 )
 
-// Money is an amount of MXN in cents. It is never built from a float64: the
-// only ways in are integer literals and ParseMoney, which reads the decimal
-// text digit by digit. Zero and negative values are valid Money (a provider
-// balance can be negative); rejecting them is a business rule, not a format one.
+// Money is an amount in cents, never built from a float64. Zero and
+// negative values are valid; rejecting them is a business rule.
 type Money int64
 
-// ErrInvalidMoney means the text is not a plain JSON number with at most two
-// decimals that fits in int64 cents. It is a format error (HTTP 400).
+// ErrInvalidMoney is a format error (HTTP 400).
 var ErrInvalidMoney = errors.New("invalid money amount")
 
-// moneyDecimals is the scale of MXN: amounts are stored as cents.
 const moneyDecimals = 2
 
-// ParseMoney parses the exact text of a JSON number into cents. It accepts
-// -?(0|[1-9][0-9]*)(\.[0-9]{1,2})? — the JSON number grammar without an
-// exponent and with at most two decimals — so "10.000", "1e2", "01", ".5",
-// "1.", quoted strings and null are all rejected, as is anything outside the
-// int64 range of cents.
+// ParseMoney parses -?(0|[1-9][0-9]*)(\.[0-9]{1,2})? into cents, with
+// overflow checks.
 func ParseMoney(s string) (Money, error) {
 	digits, negative := strings.CutPrefix(s, "-")
 	intPart, fracPart, hasDot := strings.Cut(digits, ".")
@@ -41,15 +34,10 @@ func ParseMoney(s string) (Money, error) {
 		return 0, invalidMoney("must have at most 2 decimals")
 	}
 
-	// "12.3" is read as the integer 1230: integer digits, decimal digits and
-	// the zeros that complete the two decimal places.
+	// "12.3" → "1230".
 	cents := intPart + fracPart + strings.Repeat("0", moneyDecimals-len(fracPart))
 
-	// Accumulate as a negative number because int64 holds one more negative
-	// value than positive ones, so MinInt64 cents is reachable too. Before each
-	// step, check that acc*10 - d stays >= MinInt64; Go's division truncates
-	// toward zero, which for these negative operands is exactly the ceiling
-	// that the inequality needs.
+	// Accumulated as negative so MinInt64 is reachable too.
 	var acc int64
 	for i := range len(cents) {
 		d := int64(cents[i] - '0')
@@ -70,8 +58,6 @@ func ParseMoney(s string) (Money, error) {
 
 // String formats m with exactly two decimals ("1500.00", "-0.50").
 func (m Money) String() string {
-	// FormatInt is exact for the whole int64 range, including MinInt64, whose
-	// absolute value does not fit in int64; the point is then inserted as text.
 	s := strconv.FormatInt(int64(m), 10)
 	sign := ""
 	if m < 0 {
@@ -89,10 +75,7 @@ func (m Money) MarshalJSON() ([]byte, error) {
 	return []byte(m.String()), nil
 }
 
-// UnmarshalJSON reads the raw JSON token with ParseMoney, so strings, null,
-// exponents and more than two decimals are rejected and float64 is never
-// involved. On error the receiver is left unchanged. Note that encoding/json
-// turns null into a nil *Money without calling this method.
+// UnmarshalJSON reads the raw token with ParseMoney (no float64).
 func (m *Money) UnmarshalJSON(data []byte) error {
 	v, err := ParseMoney(string(data))
 	if err != nil {
@@ -106,7 +89,6 @@ func invalidMoney(reason string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidMoney, reason)
 }
 
-// isASCIIDigits reports whether s is non-empty and made only of 0-9.
 func isASCIIDigits(s string) bool {
 	if s == "" {
 		return false
