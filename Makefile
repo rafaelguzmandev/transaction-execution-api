@@ -19,7 +19,7 @@ ENV_FILE ?= $(if $(wildcard .env),.env,.env.example)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run up down logs
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -69,3 +69,12 @@ check: fmt-check vet lint test vuln ## Task gate: fmt-check + vet + lint + test 
 run: ## Run the API locally against compose's postgres and wiremock (start them first; loads ENV_FILE)
 	go build -o $(TOOLS_BIN)/api ./cmd/api
 	set -a && . ./$(ENV_FILE) && set +a && exec $(TOOLS_BIN)/api
+
+up: ## Build and start api + postgres + wiremock, waiting until all are healthy
+	docker compose up --build -d --wait
+
+down: ## Stop the compose stack and delete its data volume
+	docker compose down -v
+
+logs: ## Follow the compose logs
+	docker compose logs -f

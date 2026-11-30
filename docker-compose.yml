@@ -1,0 +1,85 @@
+# Local stack: the API, its PostgreSQL and the WireMock provider mock.
+# Credentials here are development-only. The api waits until postgres and
+# wiremock report healthy, so it never starts against a half-ready dependency.
+
+name: transaction-execution-api
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: "postgres://app:app@postgres:5432/transactions?sslmode=disable"
+      DB_MAX_CONNS: "20"
+      MIGRATE_ON_START: "true"
+      PROVIDER_BASE_URL: "http://wiremock:8080"
+      PROVIDER_TIMEOUT: "3s"
+      PROVIDER_MAX_RETRIES: "1"
+      BREAKER_FAILURE_RATIO: "0.5"
+      BREAKER_OPEN_TIMEOUT: "30s"
+      SHUTDOWN_TIMEOUT: "20s"
+      LOG_LEVEL: "info"
+    # Compose's default stop grace period is 10s; the API may need up to
+    # SHUTDOWN_TIMEOUT to drain in-flight requests (plan §8).
+    stop_grace_period: 25s
+    healthcheck:
+      # Readiness, not liveness: /readyz pings the database. The runtime image
+      # (T15) is alpine, whose busybox provides wget.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      wiremock:
+        condition: service_healthy
+    networks: [backend]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: transactions
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "app", "-d", "transactions"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks: [backend]
+
+  wiremock:
+    image: wiremock/wiremock:3.13.2
+    ports:
+      - "8081:8080"
+    # Only the JSON mappings are mounted: no extensions or custom code.
+    volumes:
+      - ./deploy/wiremock:/home/wiremock:ro
+    command: ["--disable-banner"]
+    healthcheck:
+      # /__admin/health is WireMock's own built-in endpoint, not part of the
+      # provider contract.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/__admin/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks: [backend]
+
+networks:
+  backend: {}
+
+volumes:
+  pgdata: {}
