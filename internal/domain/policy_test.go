@@ -94,7 +94,7 @@ func TestPolicy_FR03_MinimumAmount(t *testing.T) {
 	})
 }
 
-func TestPolicy_FR04_DebitLimit(t *testing.T) {
+func TestPolicy_FR04_S09_DebitLimit(t *testing.T) {
 	runPolicyCases(t, []policyCase{
 		{"debit 10,000.00 is accepted", TypeDebit, 1_000_000, "MXN", nil},
 		{"debit 10,000.01 is rejected", TypeDebit, 1_000_001, "MXN", []string{CodeDebitLimitExceeded}},
@@ -103,7 +103,7 @@ func TestPolicy_FR04_DebitLimit(t *testing.T) {
 	})
 }
 
-func TestPolicy_FR05_OnlyMXN(t *testing.T) {
+func TestPolicy_FR05_S10_OnlyMXN(t *testing.T) {
 	unsupported := []string{CodeUnsupportedCurrency}
 	runPolicyCases(t, []policyCase{
 		{"MXN is accepted", TypeCredit, 150000, "MXN", nil},

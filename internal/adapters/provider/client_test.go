@@ -238,18 +238,18 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 		},
 
 		// P-02: 2xx + incomplete or invalid approval → UNKNOWN.
-		{name: "P02 missing transactionId", status: 200, body: `{"status":"APPROVED","balance":5500.00}`, wantErr: application.ErrProviderInvalidResponse},
+		{name: "S20 P02 missing transactionId", status: 200, body: `{"status":"APPROVED","balance":5500.00}`, wantErr: application.ErrProviderInvalidResponse},
 		{name: "P02 empty transactionId", status: 200, body: `{"transactionId":"","status":"APPROVED","balance":5500.00}`, wantErr: application.ErrProviderInvalidResponse},
 		{name: "P02 transactionId of wrong type", status: 200, body: `{"transactionId":789,"status":"APPROVED","balance":5500.00}`, wantErr: application.ErrProviderInvalidResponse},
 		{name: "P02 missing balance", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED"}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
 		{name: "P02 null balance", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":null}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
 		{name: "P02 balance as string", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":"5500.00"}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P02 balance with 3 decimals", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":5500.001}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
+		{name: "S20 P02 balance with 3 decimals", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":5500.001}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
 		{name: "P02 balance with exponent", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":5.5e3}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
 		{name: "P02 balance out of range", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":99999999999999999999}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
 
 		// P-03: 2xx + REJECTED is a contradiction → UNKNOWN.
-		{name: "P03 200 REJECTED", status: 200, body: rejectedBody, wantErr: application.ErrProviderInvalidResponse},
+		{name: "S19 P03 200 REJECTED", status: 200, body: rejectedBody, wantErr: application.ErrProviderInvalidResponse},
 
 		// P-04: 2xx + invalid body or unknown status → UNKNOWN.
 		{name: "P04 malformed JSON", status: 200, body: `{"status":"APPROVED",`, wantErr: application.ErrProviderInvalidResponse},
@@ -295,8 +295,8 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 		},
 
 		// P-07: 4xx/5xx + APPROVED is a contradiction → UNKNOWN.
-		{name: "P07 422 APPROVED", status: 422, body: approvedBody, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P07 500 APPROVED", status: 500, body: approvedBody, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
+		{name: "S19 P07 422 APPROVED", status: 422, body: approvedBody, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
+		{name: "S19 P07 500 APPROVED", status: 500, body: approvedBody, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
 
 		// P-08: 4xx/5xx + invalid body → UNKNOWN.
 		{name: "P08 500 HTML", status: 500, body: `<html>Internal Server Error</html>`, wantErr: application.ErrProviderInvalidResponse},
@@ -308,7 +308,7 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 		{name: "P08 500 body over 64 KiB", status: 500, body: `{"status":"REJECTED","code":"X","pad":"` + padding + `"}`, wantErr: application.ErrProviderInvalidResponse},
 
 		// P-09: 3xx is never followed → UNKNOWN.
-		{name: "P09 302 with approval body", status: 302, body: approvedBody, wantErr: application.ErrProviderInvalidResponse},
+		{name: "S23 P09 302 with approval body", status: 302, body: approvedBody, wantErr: application.ErrProviderInvalidResponse},
 		{name: "P09 301", status: 301, body: ``, wantErr: application.ErrProviderInvalidResponse},
 		{name: "P09 304", status: 304, body: ``, wantErr: application.ErrProviderInvalidResponse},
 	}
@@ -410,7 +410,7 @@ func TestClient_FR11_P01_LogsWarnOnInvalidExecutedAt(t *testing.T) {
 	}
 }
 
-func TestClient_FR11_P09_DoesNotFollowRedirect(t *testing.T) {
+func TestClient_FR11_S23_P09_DoesNotFollowRedirect(t *testing.T) {
 	var redirected atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+executePath, func(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +532,7 @@ func TestClient_FR11_P10_ParentDeadlineIsRespected(t *testing.T) {
 	}
 }
 
-func TestClient_FR11_P11_ConnectionCutAfterSendIsUnknown(t *testing.T) {
+func TestClient_FR11_S21_P11_ConnectionCutAfterSendIsUnknown(t *testing.T) {
 	tests := []struct {
 		name   string
 		handle func(t *testing.T, conn net.Conn)
@@ -635,7 +635,7 @@ func TestClient_FR11_P12_ConnectionRefusedIsRetriedThenUnavailable(t *testing.T)
 
 // The connect timeout is also a net.Error with Timeout() == true; it must be
 // classified as "never sent" (FAILED) before the generic timeout rule.
-func TestClient_FR11_P12_ConnectTimeoutIsUnavailableNotTimeout(t *testing.T) {
+func TestClient_FR11_S22_P12_ConnectTimeoutIsUnavailableNotTimeout(t *testing.T) {
 	fp := newFakeProvider(t, reply(200, approvedBody))
 	instant := (&net.Dialer{Timeout: time.Nanosecond}).DialContext
 	c := newTestClient(t, fp.srv.URL, time.Second, instant)
