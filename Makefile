@@ -19,7 +19,7 @@ ENV_FILE ?= $(if $(wildcard .env),.env,.env.example)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run up down logs e2e seed explain
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run up down logs e2e e2e-guard seed explain
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -79,11 +79,37 @@ down: ## Stop the compose stack and delete its data volume
 logs: ## Follow the compose logs
 	docker compose logs -f
 
-# The stack is always torn down (with its volume) when the suite ends, pass
-# or fail, so every run starts from an empty database and journal.
-e2e: ## Run the e2e tests against a fresh compose stack, then tear it down (needs Docker)
-	@trap 'docker compose down -v' EXIT; \
-	docker compose up --build -d --wait && \
+# e2e runs in its own compose project (L-05): every container, network and
+# volume is prefixed with E2E_PROJECT and the host ports come from
+# docker-compose.e2e.yml, so it works while the dev stack is up and its
+# `down -v` can only delete the e2e volume. -p wins over `name:` and over
+# COMPOSE_PROJECT_NAME. `override` keeps a command-line E2E_PROJECT=... from
+# pointing e2e (and its `down -v`) at the dev project.
+override E2E_PROJECT := transaction-execution-api-e2e
+DEV_PROJECT      := $(shell sed -n 's/^name: //p' docker-compose.yml)
+E2E_COMPOSE      := docker compose -p $(E2E_PROJECT) -f docker-compose.yml -f docker-compose.e2e.yml
+E2E_API_URL      := http://localhost:28080
+E2E_WIREMOCK_URL := http://localhost:28081
+
+e2e-guard: ## Refuse to continue unless the e2e compose project and all its volumes belong to E2E_PROJECT
+	@name="$$($(E2E_COMPOSE) config | sed -n 's/^name: //p')"; \
+	[ "$$name" = "$(E2E_PROJECT)" ] || { echo "refusing: compose project is '$$name', not $(E2E_PROJECT)"; exit 1; }; \
+	[ -n "$(DEV_PROJECT)" ] && [ "$$name" != "$(DEV_PROJECT)" ] || { echo "refusing: e2e project equals the dev project '$(DEV_PROJECT)'"; exit 1; }; \
+	vols="$$($(E2E_COMPOSE) config | awk '/^volumes:/{f=1;next} f && /^    name:/{print $$2}')"; \
+	[ -n "$$vols" ] || { echo "refusing: no volumes resolved for $(E2E_PROJECT)"; exit 1; }; \
+	for v in $$vols; do \
+	  case "$$v" in $(E2E_PROJECT)_*) ;; *) echo "refusing: volume '$$v' is not an e2e volume"; exit 1;; esac; \
+	done; \
+	echo "e2e-guard: project $$name, volumes: $$vols"
+
+# A leftover e2e stack (an aborted run) is removed first, so every run starts
+# from an empty database and journal; the stack is torn down again when the
+# suite ends, pass or fail.
+e2e: e2e-guard ## Run the e2e tests against a fresh, isolated compose project, then tear it down (needs Docker)
+	@$(E2E_COMPOSE) down -v --remove-orphans; \
+	trap '$(E2E_COMPOSE) down -v --remove-orphans' EXIT; \
+	$(E2E_COMPOSE) up --build -d --wait && \
+	E2E_API_URL=$(E2E_API_URL) E2E_WIREMOCK_URL=$(E2E_WIREMOCK_URL) \
 	go test -race -count=1 -tags e2e ./test/e2e/...
 
 # Performance evidence (T18). Both run psql inside compose's postgres container

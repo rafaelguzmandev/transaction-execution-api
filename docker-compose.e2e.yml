@@ -1,0 +1,19 @@
+# E2E override (L-05). Always used with an explicit project name:
+#   docker compose -p transaction-execution-api-e2e -f docker-compose.yml -f docker-compose.e2e.yml ...
+# The project name prefixes every container, network and volume, so the e2e
+# stack never touches the development one (project transaction-execution-api)
+# and `down -v` only deletes the e2e volume. Host ports are replaced, not
+# merged, so both stacks can run at the same time.
+
+services:
+  api:
+    ports: !override
+      - "28080:8080"
+
+  postgres:
+    # The e2e tests only talk to the API and WireMock: no host port needed.
+    ports: !reset []
+
+  wiremock:
+    ports: !override
+      - "28081:8080"
