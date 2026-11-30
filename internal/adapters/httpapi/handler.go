@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -98,10 +99,18 @@ var (
 	errBodyNotUTF8   = errors.New("request body must be valid UTF-8")
 )
 
+// keyError is a top-level key that is unknown, cased differently from the
+// DTO, or repeated. It carries the offending name so the client can fix it.
+type keyError struct {
+	field, msg string
+}
+
+func (e *keyError) Error() string { return e.msg }
+
 // decodeJSON decodes exactly one JSON object as a T, rejecting invalid UTF-8,
-// unknown fields, trailing data and bodies over maxBodyBytes. Errors are
-// returned as a format *domain.ValidationError so they map to 400 like any
-// other.
+// keys that are not exactly a field of T (M-02), duplicated keys, trailing
+// data and bodies over maxBodyBytes. Errors are returned as a format
+// *domain.ValidationError so they map to 400 like any other.
 func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	var zero T
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
@@ -113,7 +122,14 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	if !utf8.Valid(raw) {
 		return zero, bodyError(errBodyNotUTF8)
 	}
+	// encoding/json matches keys case-insensitively and lets the last
+	// duplicate win, so two parsers could read different amounts from the
+	// same body (M-02). The keys are checked first, then decoded as usual.
+	if err := checkKeys(raw, jsonFieldNames[T]()); err != nil {
+		return zero, bodyError(err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	// Redundant after checkKeys; kept as a second line of defence.
 	dec.DisallowUnknownFields()
 
 	// Decoding into a pointer tells a JSON null (pointer left nil) from an
@@ -132,45 +148,85 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	return *dst, nil
 }
 
+// checkKeys walks the keys of the top-level object in raw and fails on the
+// first one that is not in allowed (exact, case-sensitive match) or that was
+// already seen. Values are skipped as raw bytes, so numbers never go through
+// float64. A body that is not an object is left for the decode to reject.
+func checkKeys(raw []byte, allowed map[string]bool) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return err
+	}
+	seen := make(map[string]bool, len(allowed))
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		// Inside an object the decoder only returns string keys.
+		key, _ := tok.(string)
+		switch {
+		case !allowed[key]:
+			return &keyError{field: key, msg: "unknown field " + key}
+		case seen[key]:
+			return &keyError{field: key, msg: "duplicate field " + key}
+		}
+		seen[key] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// jsonFieldNames returns the JSON names of the fields of struct T, read from
+// the same tags encoding/json uses, so the DTO stays the single source.
+func jsonFieldNames[T any]() map[string]bool {
+	t := reflect.TypeFor[T]()
+	names := make(map[string]bool, t.NumField())
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch {
+		case !f.IsExported() || name == "-":
+			continue
+		case name == "":
+			name = f.Name
+		}
+		names[name] = true
+	}
+	return names
+}
+
 // bodyError turns a decoding error into a field error with a fixed message:
 // the decoder's own text names Go types and must not reach the client.
 func bodyError(err error) error {
 	field, msg := "", errBodyNotObject.Error()
 
 	var (
-		tooLarge  *http.MaxBytesError
-		typeErr   *json.UnmarshalTypeError
-		unknownFn string
+		tooLarge *http.MaxBytesError
+		typeErr  *json.UnmarshalTypeError
+		keyErr   *keyError
 	)
 	switch {
 	case errors.As(err, &tooLarge):
 		msg = errBodyTooLarge.Error()
 	case errors.Is(err, errBodyNotUTF8):
 		msg = errBodyNotUTF8.Error()
+	case errors.As(err, &keyErr):
+		field, msg = keyErr.field, keyErr.msg
 	case errors.Is(err, domain.ErrInvalidMoney):
 		// Money is only used by amount; its own message is generic.
 		field, msg = "amount", "amount must be a JSON number without exponent and with at most 2 decimals"
 	case errors.As(err, &typeErr) && typeErr.Field != "":
 		// Every request field but amount (handled above) is a string.
 		field, msg = typeErr.Field, typeErr.Field+" must be a string"
-	case unknownField(err, &unknownFn):
-		field, msg = unknownFn, "unknown field "+unknownFn
 	}
 	return &domain.ValidationError{
 		Kind:   domain.ErrInvalidRequest,
 		Errors: []domain.FieldError{{Code: domain.CodeInvalidRequest, Field: field, Message: msg}},
 	}
-}
-
-// unknownField extracts the name from the error of DisallowUnknownFields,
-// which encoding/json only exposes as text: `json: unknown field "x"`.
-func unknownField(err error, name *string) bool {
-	rest, ok := strings.CutPrefix(err.Error(), `json: unknown field "`)
-	if !ok {
-		return false
-	}
-	*name, ok = strings.CutSuffix(rest, `"`)
-	return ok
 }
 
 func (h *handler) writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
