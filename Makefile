@@ -19,7 +19,7 @@ ENV_FILE ?= $(if $(wildcard .env),.env,.env.example)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run up down logs e2e
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run up down logs e2e seed explain
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -85,3 +85,13 @@ e2e: ## Run the e2e tests against a fresh compose stack, then tear it down (need
 	@trap 'docker compose down -v' EXIT; \
 	docker compose up --build -d --wait && \
 	go test -race -count=1 -tags e2e ./test/e2e/...
+
+# Performance evidence (T18). Both run psql inside compose's postgres container
+# (no local psql needed) against the stack started with `make up`.
+PSQL := docker compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U app -d transactions
+
+seed: ## Replace the table's rows with 1M seeded transactions (DEV ONLY: truncates; needs make up)
+	$(PSQL) < deploy/perf/seed.sql
+
+explain: ## Run EXPLAIN (ANALYZE, BUFFERS) of the typical GET /transactions queries (run make seed first)
+	$(PSQL) < deploy/perf/explain.sql
