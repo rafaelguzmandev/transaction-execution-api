@@ -45,6 +45,39 @@ func (e *CircuitOpenError) Unwrap() error { return ErrProviderUnavailable }
 // (spec §6.4, ADR-0005). It prevails over any provider error. → 500.
 var ErrPersistence = errors.New("persistence failed")
 
+// PersistenceError is the ErrPersistence returned by Execute. Besides the
+// cause it keeps what is needed to reconcile the unsaved outcome by hand
+// (M-03): the provider id, even when only an invalid response carried it
+// (P-02), and the provider error that resolved the transaction.
+//
+// OutcomeErr is kept as a field and deliberately not unwrapped: errors.Is on
+// a PersistenceError matches ErrPersistence and the cause only, never a
+// provider sentinel, so PERSISTENCE_FAILED prevails wherever it is mapped.
+// errors.Join would expose both and make that depend on the mapping order.
+type PersistenceError struct {
+	// TransactionID is our id of the unsaved transaction.
+	TransactionID string
+	// ProviderTransactionID is the provider's id if it was known: from the
+	// EXECUTED transaction or from an invalid response (P-02); else "".
+	ProviderTransactionID string
+	// OutcomeErr is the provider error behind a FAILED or UNKNOWN outcome;
+	// nil for EXECUTED and REJECTED. For logs only.
+	OutcomeErr error
+	// Err is the cause of the last failed save.
+	Err error
+}
+
+func (e *PersistenceError) Error() string {
+	msg := ErrPersistence.Error() + ": transaction " + e.TransactionID + ": " + e.Err.Error()
+	if e.OutcomeErr != nil {
+		msg += " (provider outcome: " + e.OutcomeErr.Error() + ")"
+	}
+	return msg
+}
+
+// Unwrap exposes ErrPersistence and the save cause, never OutcomeErr.
+func (e *PersistenceError) Unwrap() []error { return []error{ErrPersistence, e.Err} }
+
 // InvalidResponseError is an ErrProviderInvalidResponse that keeps the
 // provider's transaction id when it could be read (P-02), only so it can be
 // logged for reconciliation; it never turns the transaction into EXECUTED.

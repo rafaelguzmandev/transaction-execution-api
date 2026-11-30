@@ -91,8 +91,9 @@ func NewExecute(
 //   - (tx, nil): EXECUTED or REJECTED, persisted (201).
 //   - (tx, err wrapping a provider sentinel): FAILED or UNKNOWN, persisted
 //     (503 / 504 / 502).
-//   - (tx, err wrapping ErrPersistence): the outcome in tx could not be saved
-//     (500). It prevails: err matches no provider sentinel.
+//   - (tx, *PersistenceError): the outcome in tx could not be saved (500).
+//     It prevails: err matches ErrPersistence and no provider sentinel; the
+//     provider error and id travel in its fields for the log (M-03).
 func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Transaction, error) {
 	// The id exists before the provider is called, so every INSERT retry
 	// reuses the same primary key (ADR-0005).
@@ -124,9 +125,25 @@ func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Tran
 	}
 
 	if err := uc.save(ctx, resolved); err != nil {
-		return resolved, err
+		return resolved, persistenceError(resolved, outcomeErr, err)
 	}
 	return resolved, outcomeErr
+}
+
+// persistenceError builds the ErrPersistence of an outcome that could not be
+// saved, keeping the provider id and error for the reconciliation log (M-03).
+func persistenceError(tx domain.Transaction, outcomeErr, cause error) *PersistenceError {
+	providerID := tx.ProviderTransactionID()
+	var invalid *InvalidResponseError
+	if providerID == "" && errors.As(outcomeErr, &invalid) {
+		providerID = invalid.ProviderTransactionID
+	}
+	return &PersistenceError{
+		TransactionID:         tx.ID(),
+		ProviderTransactionID: providerID,
+		OutcomeErr:            outcomeErr,
+		Err:                   cause,
+	}
 }
 
 // callProvider detaches the call from the client's cancellation: once the
@@ -208,6 +225,7 @@ func applyResult(tx domain.Transaction, res ProviderResult) (domain.Transaction,
 
 // save persists tx with up to saveRetries retries, all with the same id and
 // inside one saveDeadline, on a context detached from the client (ADR-0005).
+// It returns the cause of the last failure; Execute wraps it.
 // The repository's Save is idempotent on the id, so a retry after an INSERT
 // that did commit is harmless.
 func (uc *Execute) save(ctx context.Context, tx domain.Transaction) error {
@@ -221,12 +239,7 @@ func (uc *Execute) save(ctx context.Context, tx domain.Transaction) error {
 		}
 		err = uc.repo.Save(ctx, tx)
 	}
-	if err != nil {
-		// Only ErrPersistence and the cause are wrapped, never the provider
-		// error, so PERSISTENCE_FAILED prevails in the handler (spec §6.4).
-		return fmt.Errorf("%w: transaction %s: %w", ErrPersistence, tx.ID(), err)
-	}
-	return nil
+	return err
 }
 
 // wait sleeps for d, or returns false as soon as ctx is done.

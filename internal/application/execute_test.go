@@ -457,6 +457,51 @@ func TestExecute_S24_NFR02_PersistenceFailurePrevailsOverProviderError(t *testin
 	}
 }
 
+// M-03 (P-02 + S-24): when the save also fails, ErrPersistence still
+// prevails, but the provider id read from the invalid approval, and the
+// provider error itself, survive for the reconciliation log.
+func TestExecute_S24_P02_PersistenceFailureKeepsTheProviderIDForReconciliation(t *testing.T) {
+	h := newHarness(t, ProviderResult{}, &InvalidResponseError{ProviderTransactionID: "txn-555", Err: errors.New("balance has 3 decimals")})
+	h.repo.FailTimes, h.repo.FailErr = 100, errDBDown
+
+	tx, err := h.uc.Execute(context.Background(), validCommand(t))
+
+	var perr *PersistenceError
+	if !errors.As(err, &perr) {
+		t.Fatalf("Execute() error = %v, want *PersistenceError", err)
+	}
+	if !errors.Is(err, ErrPersistence) || !errors.Is(err, errDBDown) {
+		t.Errorf("Execute() error = %v, want ErrPersistence and the save cause", err)
+	}
+	if errors.Is(err, ErrProviderInvalidResponse) {
+		t.Errorf("Execute() error matches ErrProviderInvalidResponse; ErrPersistence must prevail")
+	}
+	if perr.TransactionID != testTxID || perr.ProviderTransactionID != "txn-555" {
+		t.Errorf("PersistenceError ids = %q/%q, want %s/txn-555", perr.TransactionID, perr.ProviderTransactionID, testTxID)
+	}
+	var ire *InvalidResponseError
+	if !errors.As(perr.OutcomeErr, &ire) || ire.ProviderTransactionID != "txn-555" {
+		t.Errorf("OutcomeErr = %v, want the original *InvalidResponseError", perr.OutcomeErr)
+	}
+	if tx.Status() != domain.StatusUnknown || tx.ProviderTransactionID() != "" {
+		t.Errorf("tx = %q/%q, want UNKNOWN without provider id", tx.Status(), tx.ProviderTransactionID())
+	}
+}
+
+// After an approval the provider id comes from the transaction itself, and
+// there is no provider error to keep.
+func TestExecute_S13_PersistenceErrorCarriesTheExecutedProviderID(t *testing.T) {
+	h := newHarness(t, approved(), nil)
+	h.repo.FailTimes, h.repo.FailErr = 100, errDBDown
+
+	_, err := h.uc.Execute(context.Background(), validCommand(t))
+
+	var perr *PersistenceError
+	if !errors.As(err, &perr) || perr.ProviderTransactionID != "txn-789" || perr.OutcomeErr != nil {
+		t.Fatalf("Execute() error = %#v, want *PersistenceError with txn-789 and no OutcomeErr", err)
+	}
+}
+
 // ADR-0005: if the client disconnects after the money moved, the row is
 // still written. Both calls get a context detached from the request's
 // cancellation, with their own deadline, that still carries its values.

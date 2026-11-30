@@ -171,12 +171,18 @@ func (h *handler) logOutcome(ctx context.Context, tx domain.Transaction, err err
 	logger := h.loggerFor(ctx)
 
 	if errors.Is(err, application.ErrPersistence) {
-		// spec §6.4: everything needed to reconcile by hand.
+		// spec §6.4: everything needed to reconcile by hand. In P-02 the
+		// provider id is not in tx (it is UNKNOWN), only in the error (M-03).
+		providerID := tx.ProviderTransactionID()
+		var perr *application.PersistenceError
+		if errors.As(err, &perr) && perr.ProviderTransactionID != "" {
+			providerID = perr.ProviderTransactionID
+		}
 		logger.Error("transaction could not be recorded",
 			"transaction_id", tx.ID(),
 			"account_id", tx.AccountID(),
 			"transaction_status", string(tx.Status()),
-			"provider_transaction_id", tx.ProviderTransactionID(),
+			"provider_transaction_id", providerID,
 			"error", err)
 		return
 	}

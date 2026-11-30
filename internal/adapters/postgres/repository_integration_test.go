@@ -320,8 +320,11 @@ func TestSchema_FR08_RejectsIncoherentRows(t *testing.T) {
 	resetTable(t)
 	const insert = `
 		INSERT INTO transactions (id, account_id, type, amount_cents, currency, status,
-			provider_transaction_id, balance_after_cents, failure_code, created_at)
-		VALUES ($1, 'acc-1', $2, $3, 'MXN', $4, $5, $6, $7, $8)`
+			provider_transaction_id, balance_after_cents, failure_code, failure_message, created_at)
+		VALUES ($1, 'acc-1', $2, $3, 'MXN', $4, $5, $6, $7,
+			-- A message only where the domain requires one, so each row breaks
+			-- just the constraint under test (M-05).
+			CASE WHEN $4::text = 'EXECUTED' THEN NULL ELSE 'm' END, $8)`
 
 	tests := []struct {
 		name       string
@@ -356,6 +359,94 @@ func TestSchema_FR08_RejectsIncoherentRows(t *testing.T) {
 					pgErr.Code, pgErr.ConstraintName, tc.constraint)
 			}
 		})
+	}
+}
+
+// M-05: every row the outcome CHECK accepts must be rebuildable by
+// scanTransaction, or one such row makes the whole GET page a 500. These rows
+// passed the original chk_tx_outcome but break (or are silently changed by)
+// the domain's Mark* rules, so migration 00002 rejects them. NOT NULL is not
+// "present": the repository stores an absent text as NULL, never as ”.
+func TestSchema_M05_OutcomeCheckMatchesTheDomain(t *testing.T) {
+	resetTable(t)
+	const insert = `
+		INSERT INTO transactions (id, account_id, type, amount_cents, currency, status,
+			provider_transaction_id, balance_after_cents, failure_code, failure_message,
+			provider_executed_at, created_at)
+		VALUES ($1, 'acc-1', 'CREDIT', 100, 'MXN', $2, $3, $4, $5, $6, $7, $8)`
+
+	executedAt := ptr(baseTime)
+	tests := []struct {
+		name       string
+		status     string
+		provTxID   *string
+		balance    *int64
+		failCode   *string
+		failMsg    *string
+		executedAt *time.Time
+	}{
+		// MarkFailed/MarkUnknown require a message: scanTransaction failed.
+		{"FAILED without failure message", "FAILED", nil, nil, ptr("X"), nil, nil},
+		{"UNKNOWN without failure message", "UNKNOWN", nil, nil, ptr("X"), nil, nil},
+		{"FAILED with empty failure message", "FAILED", nil, nil, ptr("X"), ptr(""), nil},
+		{"UNKNOWN with empty failure message", "UNKNOWN", nil, nil, ptr("X"), ptr(""), nil},
+		// Mark* require a non-empty code / provider id: scanTransaction failed.
+		{"REJECTED with empty failure code", "REJECTED", nil, nil, ptr(""), nil, nil},
+		{"FAILED with empty failure code", "FAILED", nil, nil, ptr(""), ptr("m"), nil},
+		{"EXECUTED with empty provider transaction id", "EXECUTED", ptr(""), ptr[int64](0), nil, nil, nil},
+		// The domain cannot hold these values: scanTransaction dropped them.
+		{"EXECUTED with failure message", "EXECUTED", ptr("p"), ptr[int64](0), nil, ptr("m"), nil},
+		{"REJECTED with provider executedAt", "REJECTED", nil, nil, ptr("X"), nil, executedAt},
+		{"UNKNOWN with provider executedAt", "UNKNOWN", nil, nil, ptr("X"), ptr("m"), executedAt},
+		{"REJECTED with empty failure message", "REJECTED", nil, nil, ptr("X"), ptr(""), nil},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := testPool.Exec(context.Background(), insert, uuidN(i+1), tc.status,
+				tc.provTxID, tc.balance, tc.failCode, tc.failMsg, tc.executedAt, baseTime)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "chk_tx_outcome" {
+				t.Fatalf("insert error = %v, want check_violation (23514) on chk_tx_outcome", err)
+			}
+		})
+	}
+}
+
+// M-05, the other direction: the loosest rows the CHECK still accepts are
+// exactly the edge cases the domain allows, and List rebuilds them.
+func TestSchema_M05_LoosestAcceptedRowsAreRebuilt(t *testing.T) {
+	resetTable(t)
+	repo := postgres.NewTransactionRepository(testPool)
+	const insert = `
+		INSERT INTO transactions (id, account_id, type, amount_cents, currency, status,
+			provider_transaction_id, balance_after_cents, failure_code, failure_message,
+			provider_executed_at, created_at)
+		VALUES ($1, 'acc-loose', 'CREDIT', 100, 'MXN', $2, $3, $4, $5, $6, NULL, $7)`
+	rows := []struct {
+		status   string
+		provTxID *string
+		balance  *int64
+		failCode *string
+		failMsg  *string
+	}{
+		{"EXECUTED", ptr("p"), ptr[int64](0), nil, nil}, // no executedAt
+		{"REJECTED", nil, nil, ptr("X"), nil},           // no message
+		{"FAILED", nil, nil, ptr("X"), ptr("m")},
+		{"UNKNOWN", nil, nil, ptr("X"), ptr("m")},
+	}
+	for i, r := range rows {
+		if _, err := testPool.Exec(context.Background(), insert, uuidN(i+1), r.status,
+			r.provTxID, r.balance, r.failCode, r.failMsg, baseTime); err != nil {
+			t.Fatalf("insert %s: %v", r.status, err)
+		}
+	}
+
+	got, err := repo.List(context.Background(), application.ListFilter{AccountID: "acc-loose"}, application.Page{Limit: 10})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != len(rows) {
+		t.Fatalf("List returned %d rows, want %d", len(got), len(rows))
 	}
 }
 
