@@ -26,10 +26,12 @@ import (
 )
 
 const (
-	// http.Server timeouts (plan §6). WriteTimeout is above the worst case
-	// of a request (≈ 9.1 s, plan §8) and below SHUTDOWN_TIMEOUT.
+	// http.Server timeouts (plan §6). ReadTimeout bounds reading the whole
+	// request and is part of the budget that must fit in WriteTimeout, which
+	// must stay below SHUTDOWN_TIMEOUT (plan §8, checkTimeBudget):
+	// 5 s + 4.075 s + 5 s + 0.5 s = 14.575 s < 15 s < 20 s with the defaults.
 	readHeaderTimeout = 5 * time.Second
-	readTimeout       = 10 * time.Second
+	readTimeout       = 5 * time.Second
 	writeTimeout      = 15 * time.Second
 	idleTimeout       = 60 * time.Second
 
@@ -46,22 +48,28 @@ const (
 )
 
 func main() {
-	// The first SIGINT/SIGTERM cancels ctx and starts the graceful shutdown;
-	// stop restores the default handling, so a second signal kills at once.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := shutdownSignals()
 	defer stop()
 
-	if err := run(ctx, os.Getenv, os.Stdout); err != nil {
+	if err := run(ctx, stop, os.Getenv, os.Stdout); err != nil {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("api stopped with error", "error", err)
 		stop()
 		os.Exit(1)
 	}
 }
 
-// run wires the service and serves until ctx is cancelled. The deferred
-// pool.Close runs only after serve returns, that is, after the graceful
-// shutdown waited for the in-flight handlers and their INSERTs (S-25).
-func run(ctx context.Context, getenv func(string) string, stdout io.Writer) error {
+// shutdownSignals returns a context cancelled by the first SIGINT/SIGTERM.
+// Its stop restores the default handling of both signals; serve calls it as
+// soon as the shutdown starts, so a second signal kills the process (L-01).
+func shutdownSignals() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// run wires the service and serves until ctx is cancelled; stopSignals is
+// the stop of shutdownSignals. The deferred pool.Close runs only after
+// serve returns, that is, after the graceful shutdown waited for the
+// in-flight handlers and their INSERTs (S-25).
+func run(ctx context.Context, stopSignals func(), getenv func(string) string, stdout io.Writer) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
 		return err
@@ -116,7 +124,7 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	logger.Info("listening", "addr", ln.Addr().String())
 
 	srv := newServer(newHandler(exec, list, pool, clock, logger))
-	return serve(ctx, srv, ln, cfg.ShutdownTimeout, logger)
+	return serve(ctx, srv, ln, cfg.ShutdownTimeout, stopSignals, logger)
 }
 
 // openPool creates the pgx pool. It connects lazily: an unreachable
@@ -180,7 +188,11 @@ func newServer(handler http.Handler) *http.Server {
 // it stops accepting connections and waits up to shutdownTimeout for the
 // active handlers. If they outlive the timeout, the remaining connections
 // are closed and the error is returned, never swallowed.
-func serve(ctx context.Context, srv *http.Server, ln net.Listener, shutdownTimeout time.Duration, logger *slog.Logger) error {
+//
+// stopSignals runs before the shutdown starts: from then on a second
+// SIGTERM gets the default action and kills the process, the operator's
+// way out of a shutdown that hangs (L-01).
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, shutdownTimeout time.Duration, stopSignals func(), logger *slog.Logger) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
@@ -190,6 +202,7 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, shutdownTimeo
 		return fmt.Errorf("http server: %w", err)
 	case <-ctx.Done():
 	}
+	stopSignals()
 
 	logger.Info("shutdown started", "timeout", shutdownTimeout.String())
 	// A fresh context: ctx is already cancelled.

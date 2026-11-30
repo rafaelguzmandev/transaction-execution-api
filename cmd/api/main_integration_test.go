@@ -95,14 +95,14 @@ func TestRun_S25_SigtermDuringProviderCallPersistsTheRow(t *testing.T) {
 		"HTTP_ADDR":         addr,
 		"DATABASE_URL":      dsn,
 		"PROVIDER_BASE_URL": prov.URL,
-		"SHUTDOWN_TIMEOUT":  "10s",
+		"SHUTDOWN_TIMEOUT":  "16s",
 	}
 
 	ctx, sigterm := context.WithCancel(context.Background())
 	defer sigterm()
 	logs := &syncBuffer{}
 	ran := make(chan error, 1)
-	go func() { ran <- run(ctx, env(vars), logs) }()
+	go func() { ran <- run(ctx, func() {}, env(vars), logs) }()
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	eventually(t, "GET /readyz = 200", func() bool {

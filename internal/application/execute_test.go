@@ -480,7 +480,7 @@ func TestExecute_NFR02_ProviderAndSaveUseDetachedContextsWithOwnDeadline(t *test
 		t.Errorf("ctx values provider=%v save=%v, want req-1 (kept for logs)", h.provider.ctxValue, h.repo.ctxValue)
 	}
 	assertDeadlineWithin(t, "provider", h.provider.deadline, h.provider.hasDL, testProviderDeadline)
-	assertDeadlineWithin(t, "save", h.repo.deadlines[0], !h.repo.deadlines[0].IsZero(), defaultSaveDeadline)
+	assertDeadlineWithin(t, "save", h.repo.deadlines[0], !h.repo.deadlines[0].IsZero(), SaveDeadline)
 	h.assertPersisted(t, tx)
 }
 

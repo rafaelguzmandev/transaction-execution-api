@@ -8,6 +8,19 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/adapters/provider"
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
+)
+
+const (
+	// maxProviderRetries caps PROVIDER_MAX_RETRIES (plan §10): one retry of
+	// the connection is enough, and every extra one stretches the budget.
+	maxProviderRetries = 1
+
+	// responseMargin is kept in the budget for encoding and writing the
+	// response and for timer slack once the persistence deadline ends.
+	responseMargin = 500 * time.Millisecond
 )
 
 // config holds every setting of the service, read from the environment
@@ -40,16 +53,59 @@ func loadConfig(getenv func(string) string) (config, error) {
 		MigrateOnStart:      r.bool("MIGRATE_ON_START", true),
 		ProviderBaseURL:     r.required("PROVIDER_BASE_URL"),
 		ProviderTimeout:     r.duration("PROVIDER_TIMEOUT", 3*time.Second),
-		ProviderMaxRetries:  r.int("PROVIDER_MAX_RETRIES", 1, 0),
+		ProviderMaxRetries:  r.int("PROVIDER_MAX_RETRIES", 1, 0, maxProviderRetries),
 		BreakerFailureRatio: r.ratio("BREAKER_FAILURE_RATIO", 0.5),
 		BreakerOpenTimeout:  r.duration("BREAKER_OPEN_TIMEOUT", 30*time.Second),
 		ShutdownTimeout:     r.duration("SHUTDOWN_TIMEOUT", 20*time.Second),
 		LogLevel:            r.logLevel("LOG_LEVEL", slog.LevelInfo),
 	}
+	if len(r.errs) == 0 {
+		// Only on parsed values: a rejected one was replaced by its default.
+		r.errs = checkTimeBudget(cfg, serverLimits{read: readTimeout, write: writeTimeout})
+	}
 	if err := errors.Join(r.errs...); err != nil {
 		return config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	return cfg, nil
+}
+
+// serverLimits are the http.Server timeouts the budget depends on.
+type serverLimits struct {
+	read  time.Duration // ReadTimeout: from the first byte to the end of the body
+	write time.Duration // WriteTimeout: from the end of the headers
+}
+
+// checkTimeBudget enforces plan §8 (H-02). The handler reads the whole body
+// before calling the provider, and net/http starts WriteTimeout when the
+// headers are read but ends the body read at ReadTimeout from the first
+// byte, so a POST may need, after its headers:
+//
+//	ReadTimeout + provider.WorstCase + SaveDeadline + responseMargin
+//
+// That must fit in WriteTimeout, or the outcome is persisted but the client
+// never gets it. SHUTDOWN_TIMEOUT must exceed WriteTimeout so that a
+// handler in flight when SIGTERM arrives finishes before the pool closes
+// (S-25). The handlers' contexts are detached, so these bounds are not cut
+// short by a client that leaves.
+func checkTimeBudget(cfg config, limits serverLimits) []error {
+	var errs []error
+	if cfg.ProviderTimeout <= provider.DialTimeout {
+		// Otherwise the attempt deadline cuts the dial and an unreachable
+		// provider is no longer told apart from a slow one.
+		errs = append(errs, fmt.Errorf("PROVIDER_TIMEOUT: must be greater than the %s connection timeout, got %s",
+			provider.DialTimeout, cfg.ProviderTimeout))
+	}
+	providerWorst := provider.WorstCase(cfg.ProviderTimeout, cfg.ProviderMaxRetries)
+	if total := limits.read + providerWorst + application.SaveDeadline + responseMargin; total >= limits.write {
+		errs = append(errs, fmt.Errorf(
+			"PROVIDER_TIMEOUT, PROVIDER_MAX_RETRIES: a request may take %s (body %s + provider %s + persistence %s + response %s), not below the server WriteTimeout %s",
+			total, limits.read, providerWorst, application.SaveDeadline, responseMargin, limits.write))
+	}
+	if cfg.ShutdownTimeout <= limits.write {
+		errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT: must be greater than the server WriteTimeout %s, got %s",
+			limits.write, cfg.ShutdownTimeout))
+	}
+	return errs
 }
 
 // envReader parses variables and collects the errors instead of stopping
@@ -83,14 +139,14 @@ func (r *envReader) required(key string) string {
 	return v
 }
 
-func (r *envReader) int(key string, def, minimum int) int {
+func (r *envReader) int(key string, def, minimum, maximum int) int {
 	raw, ok := r.lookup(key)
 	if !ok {
 		return def
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < minimum {
-		r.fail(key, "must be an integer >= %d, got %q", minimum, raw)
+	if err != nil || n < minimum || n > maximum {
+		r.fail(key, "must be an integer between %d and %d, got %q", minimum, maximum, raw)
 		return def
 	}
 	return n

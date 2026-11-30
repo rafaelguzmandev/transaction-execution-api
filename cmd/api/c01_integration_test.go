@@ -77,7 +77,7 @@ func TestRun_C01_UnstorableTextNeverReachesPostgres(t *testing.T) {
 	logs := &syncBuffer{}
 	ran := make(chan error, 1)
 	go func() {
-		ran <- run(ctx, env(map[string]string{
+		ran <- run(ctx, func() {}, env(map[string]string{
 			"HTTP_ADDR":         addr,
 			"DATABASE_URL":      dsn,
 			"PROVIDER_BASE_URL": provSrv.URL,

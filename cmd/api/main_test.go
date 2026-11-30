@@ -158,7 +158,7 @@ func TestServe_S25_ShutdownWaitsForInFlightTransaction(t *testing.T) {
 
 	ctx, sigterm := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- serve(ctx, newServer(app.handler), ln, 5*time.Second, logger) }()
+	go func() { served <- serve(ctx, newServer(app.handler), ln, 5*time.Second, func() {}, logger) }()
 
 	// A dedicated client: no idle connection is reused by the probe below.
 	inFlight := post(&http.Client{}, url)
@@ -220,7 +220,7 @@ func TestServe_S25_ReportsShutdownTimeout(t *testing.T) {
 	ctx, sigterm := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() {
-		served <- serve(ctx, newServer(app.handler), ln, 50*time.Millisecond, slog.New(slog.DiscardHandler))
+		served <- serve(ctx, newServer(app.handler), ln, 50*time.Millisecond, func() {}, slog.New(slog.DiscardHandler))
 	}()
 
 	inFlight := post(&http.Client{}, url)
@@ -245,7 +245,7 @@ func TestServe_ReturnsServeErrors(t *testing.T) {
 	ln := listen(t)
 	_ = ln.Close()
 
-	err := serve(context.Background(), newServer(http.NotFoundHandler()), ln, time.Second, slog.New(slog.DiscardHandler))
+	err := serve(context.Background(), newServer(http.NotFoundHandler()), ln, time.Second, func() {}, slog.New(slog.DiscardHandler))
 	if err == nil {
 		t.Fatal("serve succeeded on a closed listener, want error")
 	}
@@ -255,7 +255,7 @@ func TestNewServer_NFR04_Timeouts(t *testing.T) {
 	srv := newServer(http.NotFoundHandler())
 
 	got := []time.Duration{srv.ReadHeaderTimeout, srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout}
-	want := []time.Duration{5 * time.Second, 10 * time.Second, 15 * time.Second, 60 * time.Second}
+	want := []time.Duration{5 * time.Second, 5 * time.Second, 15 * time.Second, 60 * time.Second}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("timeouts (header, read, write, idle) = %v, want %v", got, want)
@@ -316,7 +316,7 @@ func TestSystemClock_ReturnsUTC(t *testing.T) {
 
 // Startup fails fast, with the variable names, when the config is invalid.
 func TestRun_RejectsInvalidConfigBeforeTouchingDependencies(t *testing.T) {
-	err := run(context.Background(), env(map[string]string{}), io.Discard)
+	err := run(context.Background(), func() {}, env(map[string]string{}), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("run error = %v, want a DATABASE_URL error", err)
 	}

@@ -83,7 +83,7 @@ func newTestClient(t *testing.T, baseURL string, timeout time.Duration, dial dia
 	t.Helper()
 	tc := &testClient{}
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: dialTimeout}).DialContext
+		dial = (&net.Dialer{Timeout: DialTimeout}).DialContext
 	}
 	counted := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		tc.dials.Add(1)
@@ -661,7 +661,7 @@ func TestClient_FR11_P12_ConnectTimeoutIsUnavailableNotTimeout(t *testing.T) {
 func TestClient_FR11_P12_RetryAfterConnectionErrorSucceeds(t *testing.T) {
 	fp := newFakeProvider(t, reply(200, approvedBody))
 	var calls atomic.Int32
-	direct := (&net.Dialer{Timeout: dialTimeout}).DialContext
+	direct := (&net.Dialer{Timeout: DialTimeout}).DialContext
 	flaky := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if calls.Add(1) == 1 {
 			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
@@ -751,8 +751,8 @@ func TestClient_NFR02_BackoffStopsWhenContextEnds(t *testing.T) {
 }
 
 func TestClient_NFR02_DefaultsAreTheSpecValues(t *testing.T) {
-	if dialTimeout != time.Second {
-		t.Errorf("dialTimeout = %v, want 1s", dialTimeout)
+	if DialTimeout != time.Second {
+		t.Errorf("DialTimeout = %v, want 1s", DialTimeout)
 	}
 	if maxResponseBytes != 64<<10 {
 		t.Errorf("maxResponseBytes = %d, want 64 KiB", maxResponseBytes)
@@ -809,3 +809,28 @@ func TestNewClient_NFR02_RejectsInvalidConfig(t *testing.T) {
 
 // The client is an application.ProviderGateway.
 var _ application.ProviderGateway = (*Client)(nil)
+
+// WorstCase is what main checks against the server's WriteTimeout (H-02),
+// so it must follow the real retry rule: only a dial error is retried, so a
+// retried attempt lasts at most the dial timeout (or the per-attempt
+// timeout, if shorter) plus the longest backoff (25 ms + jitter < 50 ms).
+func TestWorstCase_NFR04_FollowsTheConnectionOnlyRetry(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		retries int
+		want    time.Duration
+	}{
+		{name: "no retries", timeout: 3 * time.Second, retries: 0, want: 3 * time.Second},
+		{name: "plan defaults", timeout: 3 * time.Second, retries: 1, want: 4075 * time.Millisecond},
+		{name: "two retries", timeout: 3 * time.Second, retries: 2, want: 5150 * time.Millisecond},
+		{name: "attempt shorter than the dial timeout", timeout: 500 * time.Millisecond, retries: 1, want: 1075 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := WorstCase(tt.timeout, tt.retries); got != tt.want {
+				t.Errorf("WorstCase(%v, %d) = %v, want %v", tt.timeout, tt.retries, got, tt.want)
+			}
+		})
+	}
+}

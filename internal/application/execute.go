@@ -25,12 +25,15 @@ const (
 	failureMessageInvalidResponse = "The provider returned an invalid response and may have executed the transaction."
 )
 
+// SaveDeadline bounds persisting one outcome, INSERT retries and backoffs
+// included (ADR-0005). main counts it in the request time budget.
+const SaveDeadline = 5 * time.Second
+
 // Persistence after calling the provider (ADR-0005): up to 2 retries of the
-// INSERT with a short backoff, all inside one 5 s deadline.
+// INSERT with a short backoff, all inside SaveDeadline.
 const (
-	defaultSaveDeadline = 5 * time.Second
-	defaultSaveRetries  = 2
-	defaultSaveBackoff  = 50 * time.Millisecond
+	defaultSaveRetries = 2
+	defaultSaveBackoff = 50 * time.Millisecond
 )
 
 // ExecuteCommand is the input of POST /transactions, already decoded from
@@ -76,7 +79,7 @@ func NewExecute(
 		ids:              ids,
 		policy:           policy,
 		providerDeadline: providerDeadline,
-		saveDeadline:     defaultSaveDeadline,
+		saveDeadline:     SaveDeadline,
 		saveRetries:      defaultSaveRetries,
 		saveBackoff:      defaultSaveBackoff,
 	}

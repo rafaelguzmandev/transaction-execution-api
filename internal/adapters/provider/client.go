@@ -23,18 +23,30 @@ const (
 	// endpointPath is the only provider endpoint (spec §5.3).
 	endpointPath = "provider/v1/execute"
 
-	// dialTimeout bounds establishing the TCP connection. It is fixed and
-	// shorter than the per-attempt timeout, so a provider that cannot be
-	// reached fails as a dial error (safe to retry), not as a timeout.
-	dialTimeout = time.Second
-
 	// maxResponseBytes caps how much of the provider answer is read.
 	maxResponseBytes = 64 << 10
 
 	// retryBackoff is the base wait before the connection retry; the actual
 	// wait is retryBackoff/2 plus a jitter in [0, retryBackoff), ≈ 50 ms.
 	retryBackoff = 50 * time.Millisecond
+
+	// maxRetryWait bounds that wait: retryBackoff/2 + retryBackoff = 75 ms.
+	maxRetryWait = retryBackoff/2 + retryBackoff
 )
+
+// DialTimeout bounds establishing the TCP connection (DNS included). It is
+// fixed and must stay below the per-attempt timeout, so a provider that
+// cannot be reached fails as a dial error (safe to retry), not as a timeout.
+const DialTimeout = time.Second
+
+// WorstCase is the longest an Execute call can take with the given
+// per-attempt timeout and retries. Only a dial error is retried, so each
+// retried attempt ended within DialTimeout (or timeout, if shorter) and was
+// followed by at most maxRetryWait; the last attempt, which also reads the
+// answer, is bounded by timeout.
+func WorstCase(timeout time.Duration, maxRetries int) time.Duration {
+	return time.Duration(maxRetries)*(min(DialTimeout, timeout)+maxRetryWait) + timeout
+}
 
 // Errors for answers that are not a confirmed approval or rejection. They are
 // always wrapped in an *application.InvalidResponseError.
@@ -81,7 +93,7 @@ type Client struct {
 // NewClient validates cfg and builds a Client that dials with a fixed 1 s
 // connection timeout.
 func NewClient(cfg Config) (*Client, error) {
-	return newClient(cfg, (&net.Dialer{Timeout: dialTimeout}).DialContext)
+	return newClient(cfg, (&net.Dialer{Timeout: DialTimeout}).DialContext)
 }
 
 func newClient(cfg Config, dial dialFunc) (*Client, error) {
