@@ -118,10 +118,11 @@ func newBreaker(next exchanger, cfg BreakerConfig) (*Breaker, error) {
 func (b *Breaker) Execute(ctx context.Context, req application.ProviderRequest) (application.ProviderResult, error) {
 	out, err := b.cb.Execute(func() (call, error) {
 		res, status, err := b.next.exchange(ctx, req)
+		c := call{res: res, err: err}
 		if countsAsFailure(status, err) {
-			return call{res: res, err: err}, errProviderFailure
+			return c, errProviderFailure
 		}
-		return call{res: res, err: err}, nil
+		return c, nil
 	})
 	if errors.Is(err, gobreaker.ErrOpenState) || errors.Is(err, gobreaker.ErrTooManyRequests) {
 		return application.ProviderResult{}, &application.CircuitOpenError{RetryAfter: b.retryAfter}
@@ -135,7 +136,7 @@ func (b *Breaker) Execute(ctx context.Context, req application.ProviderRequest) 
 // status is that of a complete answer, or 0 when none was read.
 func countsAsFailure(status int, err error) bool {
 	switch {
-	case status >= 400 && status <= 499:
+	case isClientError(status):
 		// P-05, P-07, P-08: the provider is up and deciding ("insufficient
 		// funds" is a healthy provider).
 		return false

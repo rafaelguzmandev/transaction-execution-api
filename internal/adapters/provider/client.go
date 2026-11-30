@@ -298,26 +298,25 @@ func (c *Client) approval(body wireResponse) (application.ProviderResult, error)
 			Err: fmt.Errorf("%w: approval without transactionId", errIncomplete),
 		}
 	}
+	// From here on the provider id was read, so every rejection of the
+	// answer keeps it for the reconciliation log (P-02).
+	invalid := func(err error) (application.ProviderResult, error) {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			ProviderTransactionID: body.TransactionID,
+			Err:                   err,
+		}
+	}
 	// It is stored and used for reconciliation: a NUL or control character
 	// makes it untrustworthy and unstorable (C-01).
 	if !domain.ValidIdentifier(body.TransactionID) {
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			ProviderTransactionID: body.TransactionID,
-			Err:                   fmt.Errorf("transactionId: %w", errInvalidText),
-		}
+		return invalid(fmt.Errorf("transactionId: %w", errInvalidText))
+	}
+	if len(body.Balance) == 0 {
+		return invalid(fmt.Errorf("%w: approval without balance", errIncomplete))
 	}
 	var balance domain.Money
-	if len(body.Balance) == 0 {
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			ProviderTransactionID: body.TransactionID,
-			Err:                   fmt.Errorf("%w: approval without balance", errIncomplete),
-		}
-	}
 	if err := balance.UnmarshalJSON(body.Balance); err != nil {
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			ProviderTransactionID: body.TransactionID,
-			Err:                   fmt.Errorf("balance: %w", err),
-		}
+		return invalid(fmt.Errorf("balance: %w", err))
 	}
 
 	executedAt, ok := parseExecutedAt(body.ExecutedAt)
@@ -377,6 +376,8 @@ func parseExecutedAt(raw json.RawMessage) (time.Time, bool) {
 func isSuccess(code int) bool { return code >= 200 && code <= 299 }
 
 func isFailure(code int) bool { return code >= 400 && code <= 599 }
+
+func isClientError(code int) bool { return code >= 400 && code <= 499 }
 
 // sleepContext waits d or until ctx ends, whichever comes first.
 func sleepContext(ctx context.Context, d time.Duration) error {

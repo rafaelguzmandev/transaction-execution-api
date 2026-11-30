@@ -82,7 +82,7 @@ func ids(txs []domain.Transaction) []string {
 	return out
 }
 
-func runList(t *testing.T, repo *FakeRepository, q ListQuery) ListResult {
+func runList(t *testing.T, repo *fakeRepository, q ListQuery) ListResult {
 	t.Helper()
 	res, err := NewList(repo, ListTimeout).List(context.Background(), q)
 	if err != nil {
@@ -92,7 +92,7 @@ func runList(t *testing.T, repo *FakeRepository, q ListQuery) ListResult {
 }
 
 func TestList_FR10_AppliesDefaultsAndAsksForOneExtraRow(t *testing.T) {
-	repo := &FakeRepository{}
+	repo := &fakeRepository{}
 	res := runList(t, repo, ListQuery{})
 
 	if res.Page != 1 || res.Limit != 20 {
@@ -117,7 +117,7 @@ func TestList_FR10_OffsetUsesRequestedLimitNotTheExtraRow(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("page=%d,limit=%d", tt.page, tt.limit), func(t *testing.T) {
-			repo := &FakeRepository{}
+			repo := &fakeRepository{}
 			runList(t, repo, ListQuery{Page: ptr(tt.page), Limit: ptr(tt.limit)})
 			if repo.listPages[0] != tt.want {
 				t.Errorf("repository page = %+v, want %+v", repo.listPages[0], tt.want)
@@ -143,7 +143,7 @@ func TestList_FR10_FiltersIndividually(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := &FakeRepository{Rows: mixedRows(t)}
+			repo := &fakeRepository{Rows: mixedRows(t)}
 			res := runList(t, repo, tt.query)
 			if got := ids(res.Items); !slices.Equal(got, tt.want) {
 				t.Errorf("ids = %v, want %v", got, tt.want)
@@ -183,7 +183,7 @@ func TestList_FR10_S14_CombinesFilters(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := &FakeRepository{Rows: mixedRows(t)}
+			repo := &fakeRepository{Rows: mixedRows(t)}
 			res := runList(t, repo, tt.query)
 			if repo.listFilters[0] != tt.want {
 				t.Errorf("repository filter = %+v, want %+v", repo.listFilters[0], tt.want)
@@ -207,7 +207,7 @@ func TestList_FR10_NoResultsIsAnEmptyPage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := runList(t, &FakeRepository{Rows: tt.rows}, tt.query)
+			res := runList(t, &fakeRepository{Rows: tt.rows}, tt.query)
 			// Non-nil so the handler serializes "data": [] instead of null.
 			if res.Items == nil || len(res.Items) != 0 {
 				t.Errorf("Items = %#v, want an empty non-nil slice", res.Items)
@@ -220,7 +220,7 @@ func TestList_FR10_NoResultsIsAnEmptyPage(t *testing.T) {
 }
 
 func TestList_FR10_S15_PaginatesWithoutOverlap(t *testing.T) {
-	repo := &FakeRepository{Rows: numberedRows(t, 25)}
+	repo := &fakeRepository{Rows: numberedRows(t, 25)}
 	tests := []struct {
 		page    int
 		wantIDs []string
@@ -266,7 +266,7 @@ func TestList_FR10_HasNextBoundaries(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := runList(t, &FakeRepository{Rows: numberedRows(t, tt.rows)}, ListQuery{Limit: ptr(10)})
+			res := runList(t, &fakeRepository{Rows: numberedRows(t, tt.rows)}, ListQuery{Limit: ptr(10)})
 			if res.HasNext != tt.hasNext {
 				t.Errorf("HasNext = %v, want %v", res.HasNext, tt.hasNext)
 			}
@@ -285,7 +285,7 @@ func TestList_FR10_KeepsRepositoryOrder(t *testing.T) {
 		row(t, "id-03", "ACC-A", domain.TypeDebit, domain.StatusFailed, 5),
 		row(t, "id-04", "ACC-A", domain.TypeDebit, domain.StatusRejected, 3),
 	}
-	res := runList(t, &FakeRepository{Rows: rows}, ListQuery{})
+	res := runList(t, &fakeRepository{Rows: rows}, ListQuery{})
 	if got, want := ids(res.Items), []string{"id-03", "id-02", "id-04", "id-01"}; !slices.Equal(got, want) {
 		t.Errorf("ids = %v, want %v (createdAt DESC, id DESC)", got, want)
 	}
@@ -313,7 +313,7 @@ func TestList_FR10_S16_RejectsInvalidParameters(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := &FakeRepository{Rows: mixedRows(t)}
+			repo := &fakeRepository{Rows: mixedRows(t)}
 			_, err := NewList(repo, ListTimeout).List(context.Background(), tt.query)
 			if got := listErrorFields(t, err); !slices.Equal(got, []string{tt.field}) {
 				t.Errorf("fields = %v, want [%s]", got, tt.field)
@@ -326,7 +326,7 @@ func TestList_FR10_S16_RejectsInvalidParameters(t *testing.T) {
 }
 
 func TestList_FR10_ReportsAllInvalidParameters(t *testing.T) {
-	repo := &FakeRepository{}
+	repo := &fakeRepository{}
 	_, err := NewList(repo, ListTimeout).List(context.Background(), ListQuery{
 		AccountID: ptr(""),
 		Status:    ptr(domain.Status("FOO")),
@@ -346,7 +346,7 @@ func TestList_FR10_ReportsAllInvalidParameters(t *testing.T) {
 func TestList_FR10_AcceptsLimitBounds(t *testing.T) {
 	for _, limit := range []int{1, 100} {
 		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
-			res := runList(t, &FakeRepository{}, ListQuery{Limit: ptr(limit)})
+			res := runList(t, &fakeRepository{}, ListQuery{Limit: ptr(limit)})
 			if res.Limit != limit {
 				t.Errorf("Limit = %d, want %d", res.Limit, limit)
 			}
@@ -355,7 +355,7 @@ func TestList_FR10_AcceptsLimitBounds(t *testing.T) {
 }
 
 func TestList_FR10_WrapsRepositoryError(t *testing.T) {
-	_, err := NewList(&FakeRepository{ListErr: errDBDown}, ListTimeout).List(context.Background(), ListQuery{})
+	_, err := NewList(&fakeRepository{ListErr: errDBDown}, ListTimeout).List(context.Background(), ListQuery{})
 	if !errors.Is(err, errDBDown) {
 		t.Fatalf("error = %v, want it to wrap %v", err, errDBDown)
 	}
@@ -399,7 +399,7 @@ func TestList_FR10_H01_RejectsPagesBeyondMaxDepth(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := &FakeRepository{}
+			repo := &fakeRepository{}
 			_, err := NewList(repo, ListTimeout).List(context.Background(), tt.query)
 			if got := listErrorFields(t, err); !slices.Equal(got, []string{"page"}) {
 				t.Errorf("fields = %v, want [page]", got)
@@ -417,7 +417,7 @@ func TestList_FR10_H01_RejectsPagesBeyondMaxDepth(t *testing.T) {
 func TestList_FR10_M01_S16_RejectsOverflowingPage(t *testing.T) {
 	for _, limit := range []int{1, 20, 100} {
 		t.Run(fmt.Sprintf("page=MaxInt64,limit=%d", limit), func(t *testing.T) {
-			repo := &FakeRepository{}
+			repo := &fakeRepository{}
 			_, err := NewList(repo, ListTimeout).List(context.Background(),
 				ListQuery{Page: ptr(math.MaxInt64), Limit: ptr(limit)})
 			if got := listErrorFields(t, err); !slices.Equal(got, []string{"page"}) {
@@ -432,7 +432,7 @@ func TestList_FR10_M01_S16_RejectsOverflowingPage(t *testing.T) {
 
 // An invalid limit leaves the depth undefined: only limit is reported.
 func TestList_FR10_H01_InvalidLimitIsReportedAloneWithHugePage(t *testing.T) {
-	_, err := NewList(&FakeRepository{}, ListTimeout).List(context.Background(),
+	_, err := NewList(&fakeRepository{}, ListTimeout).List(context.Background(),
 		ListQuery{Page: ptr(math.MaxInt64), Limit: ptr(0)})
 	if got := listErrorFields(t, err); !slices.Equal(got, []string{"limit"}) {
 		t.Errorf("fields = %v, want [limit]", got)
@@ -451,7 +451,7 @@ func TestList_FR10_H01_AcceptsTheDeepestPage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("page=%d,limit=%d", tt.page, tt.limit), func(t *testing.T) {
-			repo := &FakeRepository{}
+			repo := &fakeRepository{}
 			runList(t, repo, ListQuery{Page: ptr(tt.page), Limit: ptr(tt.limit)})
 			if repo.listPages[0] != tt.want {
 				t.Errorf("repository page = %+v, want %+v", repo.listPages[0], tt.want)
@@ -463,7 +463,7 @@ func TestList_FR10_H01_AcceptsTheDeepestPage(t *testing.T) {
 // M-01: invalid UTF-8 in accountId (accountId=%FF) is a 400, not a
 // PostgreSQL encoding error turned into a 500.
 func TestList_FR10_M01_S16_RejectsAccountIDWithInvalidUTF8(t *testing.T) {
-	repo := &FakeRepository{}
+	repo := &fakeRepository{}
 	_, err := NewList(repo, ListTimeout).List(context.Background(), ListQuery{AccountID: ptr("acc\xff")})
 	if got := listErrorFields(t, err); !slices.Equal(got, []string{"accountId"}) {
 		t.Errorf("fields = %v, want [accountId]", got)
@@ -476,7 +476,7 @@ func TestList_FR10_M01_S16_RejectsAccountIDWithInvalidUTF8(t *testing.T) {
 // H-01: the query gets its own deadline even when the caller has none (the
 // request context of net/http never has one).
 func TestList_FR10_H01_BoundsTheQueryWithItsOwnTimeout(t *testing.T) {
-	repo := &FakeRepository{}
+	repo := &fakeRepository{}
 	const timeout = 300 * time.Millisecond
 
 	if _, err := NewList(repo, timeout).List(context.Background(), ListQuery{}); err != nil {
@@ -493,7 +493,7 @@ func TestList_FR10_H01_BoundsTheQueryWithItsOwnTimeout(t *testing.T) {
 }
 
 func TestList_FR10_H01_QueryTimeoutIsErrQueryTimeout(t *testing.T) {
-	repo := &FakeRepository{ListBlocks: true}
+	repo := &fakeRepository{ListBlocks: true}
 
 	_, err := NewList(repo, 20*time.Millisecond).List(context.Background(), ListQuery{})
 
@@ -509,7 +509,7 @@ func TestList_FR10_H01_QueryTimeoutIsErrQueryTimeout(t *testing.T) {
 // A caller that goes away (client disconnect) cancels the query, but that is
 // not a timeout of ours and must not be reported as one.
 func TestList_FR10_H01_CancelledContextIsNotATimeout(t *testing.T) {
-	repo := &FakeRepository{ListBlocks: true}
+	repo := &fakeRepository{ListBlocks: true}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -525,8 +525,24 @@ func TestList_FR10_H01_CancelledContextIsNotATimeout(t *testing.T) {
 
 // A repository failure unrelated to the deadline stays a plain error.
 func TestList_FR10_H01_RepositoryErrorIsNotATimeout(t *testing.T) {
-	_, err := NewList(&FakeRepository{ListErr: errDBDown}, ListTimeout).List(context.Background(), ListQuery{})
+	_, err := NewList(&fakeRepository{ListErr: errDBDown}, ListTimeout).List(context.Background(), ListQuery{})
 	if errors.Is(err, ErrQueryTimeout) {
 		t.Errorf("error = %v, want it not to be ErrQueryTimeout", err)
+	}
+}
+
+func TestPageWindow_FR10_Offset(t *testing.T) {
+	tests := []struct {
+		page, limit int
+		want        Page
+	}{
+		{1, 20, Page{Offset: 0, Limit: 21}},
+		{2, 20, Page{Offset: 20, Limit: 21}},
+		{3, 100, Page{Offset: 200, Limit: 101}},
+	}
+	for _, tt := range tests {
+		if got := pageWindow(tt.page, tt.limit); got != tt.want {
+			t.Errorf("pageWindow(%d, %d) = %+v, want %+v", tt.page, tt.limit, got, tt.want)
+		}
 	}
 }

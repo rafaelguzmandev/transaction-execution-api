@@ -41,10 +41,6 @@ const (
 
 	// migrateTimeout bounds applying the migrations at startup.
 	migrateTimeout = 30 * time.Second
-
-	// providerWaitMargin covers the client's backoff before a retry (< 75 ms)
-	// in the safety-net deadline of the provider call.
-	providerWaitMargin = 100 * time.Millisecond
 )
 
 func main() {
@@ -153,11 +149,13 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 // providerDeadline is the safety-net deadline of the whole provider call
-// (application.NewExecute). Every attempt is bounded by PROVIDER_TIMEOUT and
-// every wait before a retry by providerWaitMargin, so this is never shorter
-// than the client's worst case and the client's own timeouts fire first.
+// (application.NewExecute): exactly the client's worst case, the bound
+// checkTimeBudget assumes, so the enforced deadline is the checked one. It
+// adds no margin because it does not need to lose the race: each attempt's
+// context derives from this one, so whichever deadline fires first, the
+// client sees the same context.DeadlineExceeded and classifies it the same.
 func providerDeadline(cfg config) time.Duration {
-	return time.Duration(cfg.ProviderMaxRetries+1) * (cfg.ProviderTimeout + providerWaitMargin)
+	return provider.WorstCase(cfg.ProviderTimeout, cfg.ProviderMaxRetries)
 }
 
 // newHandler registers every route. /transactions goes to the API, which

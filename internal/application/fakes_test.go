@@ -34,9 +34,9 @@ func (l *eventLog) all() []string {
 	return append([]string(nil), l.events...)
 }
 
-// FakeProvider returns a fixed result and error, counts calls and keeps the
+// fakeProvider returns a fixed result and error, counts calls and keeps the
 // request and context it received.
-type FakeProvider struct {
+type fakeProvider struct {
 	Result ProviderResult
 	Err    error
 	log    *eventLog
@@ -50,7 +50,7 @@ type FakeProvider struct {
 	ctxValue any
 }
 
-func (p *FakeProvider) Execute(ctx context.Context, req ProviderRequest) (ProviderResult, error) {
+func (p *fakeProvider) Execute(ctx context.Context, req ProviderRequest) (ProviderResult, error) {
 	p.log.add("provider")
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -62,15 +62,15 @@ func (p *FakeProvider) Execute(ctx context.Context, req ProviderRequest) (Provid
 	return p.Result, p.Err
 }
 
-func (p *FakeProvider) Calls() int {
+func (p *fakeProvider) Calls() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.calls
 }
 
-// FakeRepository stores what Save receives. The first FailTimes calls fail
+// fakeRepository stores what Save receives. The first FailTimes calls fail
 // with FailErr; later ones succeed. List reads from Rows.
-type FakeRepository struct {
+type fakeRepository struct {
 	FailTimes int
 	FailErr   error
 	Rows      []domain.Transaction
@@ -95,7 +95,7 @@ type FakeRepository struct {
 	listDeadlines []time.Time
 }
 
-func (r *FakeRepository) Save(ctx context.Context, tx domain.Transaction) error {
+func (r *fakeRepository) Save(ctx context.Context, tx domain.Transaction) error {
 	r.log.add("save")
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -115,7 +115,7 @@ func (r *FakeRepository) Save(ctx context.Context, tx domain.Transaction) error 
 // List behaves like the real repository over Rows: it filters, orders by
 // createdAt DESC, id DESC and applies the page window. It records the filter
 // and page it received, and returns ListErr if set.
-func (r *FakeRepository) List(ctx context.Context, f ListFilter, p Page) ([]domain.Transaction, error) {
+func (r *fakeRepository) List(ctx context.Context, f ListFilter, p Page) ([]domain.Transaction, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.listCalls++
@@ -159,33 +159,33 @@ func (r *FakeRepository) List(ctx context.Context, f ListFilter, p Page) ([]doma
 	return out, nil
 }
 
-func (r *FakeRepository) Calls() int {
+func (r *fakeRepository) Calls() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.calls
 }
 
-// FakeClock always returns the same instant.
-type FakeClock struct {
+// fakeClock always returns the same instant.
+type fakeClock struct {
 	T     time.Time
 	log   *eventLog
 	calls int
 }
 
-func (c *FakeClock) Now() time.Time {
+func (c *fakeClock) Now() time.Time {
 	c.log.add("clock")
 	c.calls++
 	return c.T
 }
 
-// FakeIDGenerator returns a fixed id and counts calls.
-type FakeIDGenerator struct {
+// fakeIDGenerator returns a fixed id and counts calls.
+type fakeIDGenerator struct {
 	ID    string
 	log   *eventLog
 	calls int
 }
 
-func (g *FakeIDGenerator) NewID() string {
+func (g *fakeIDGenerator) NewID() string {
 	g.log.add("id")
 	g.calls++
 	return g.ID

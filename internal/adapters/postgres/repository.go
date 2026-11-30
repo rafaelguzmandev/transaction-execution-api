@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,15 +25,18 @@ func NewTransactionRepository(pool *pgxpool.Pool) *TransactionRepository {
 	return &TransactionRepository{pool: pool}
 }
 
+// columns is the order shared by the INSERT values, the SELECT list and the
+// Scan in scanTransaction: one list, so the three cannot drift apart.
+const columns = `id, account_id, type, amount_cents, currency, description, status,
+  provider_transaction_id, balance_after_cents, failure_code, failure_message,
+  provider_executed_at, created_at`
+
 // ON CONFLICT (id) DO NOTHING makes Save idempotent: the Execute use case
 // retries the INSERT with the same id (ADR-0005), and a retry after an INSERT
 // that did commit must neither fail nor overwrite the saved row.
 const insertSQL = `
-INSERT INTO transactions (
-  id, account_id, type, amount_cents, currency, description, status,
-  provider_transaction_id, balance_after_cents, failure_code, failure_message,
-  provider_executed_at, created_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO transactions (` + columns + `)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (id) DO NOTHING`
 
 // Save inserts tx. Saving the same id again is a no-op. An unresolved
@@ -61,15 +63,14 @@ func (r *TransactionRepository) Save(ctx context.Context, tx domain.Transaction)
 		executedAt, tx.CreatedAt(),
 	)
 	if err != nil {
-		return fmt.Errorf("save transaction %s: %w", tx.ID(), err)
+		// No id here: the caller's PersistenceError already names it.
+		return fmt.Errorf("insert transaction: %w", err)
 	}
 	return nil
 }
 
 const selectSQL = `
-SELECT id, account_id, type, amount_cents, currency, description, status,
-       provider_transaction_id, balance_after_cents, failure_code, failure_message,
-       provider_executed_at, created_at
+SELECT ` + columns + `
 FROM transactions`
 
 // List returns the rows matching f in createdAt DESC, id DESC order (id breaks
@@ -83,7 +84,7 @@ func (r *TransactionRepository) List(ctx context.Context, f application.ListFilt
 	)
 	where := func(column string, value any) {
 		args = append(args, value)
-		conds = append(conds, column+" = $"+strconv.Itoa(len(args)))
+		conds = append(conds, fmt.Sprintf("%s = $%d", column, len(args)))
 	}
 	if f.AccountID != "" {
 		where("account_id", f.AccountID)
@@ -106,11 +107,11 @@ func (r *TransactionRepository) List(ctx context.Context, f application.ListFilt
 
 	rows, err := r.pool.Query(ctx, sql.String(), args...)
 	if err != nil {
-		return nil, fmt.Errorf("list transactions: %w", err)
+		return nil, fmt.Errorf("query transactions: %w", err)
 	}
 	txs, err := pgx.CollectRows(rows, scanTransaction)
 	if err != nil {
-		return nil, fmt.Errorf("list transactions: %w", err)
+		return nil, fmt.Errorf("read transactions: %w", err)
 	}
 	return txs, nil
 }

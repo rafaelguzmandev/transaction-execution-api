@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/adapters/provider"
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
 // env builds a getenv function over a map; missing keys read as "".
@@ -284,6 +287,36 @@ func TestCheckTimeBudget_H02_ServerLimits(t *testing.T) {
 				t.Fatalf("checkTimeBudget: %v", err)
 			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
 				t.Errorf("checkTimeBudget = %v, want an error naming %s", err, tt.want)
+			}
+		})
+	}
+}
+
+// The safety-net deadline of the provider call is the bound the budget
+// assumes: for every configuration loadConfig accepts, even at its edges, a
+// request whose provider call runs until that deadline still fits in
+// WriteTimeout (H-02).
+func TestProviderDeadline_H02_FitsTheCheckedBudget(t *testing.T) {
+	tests := []struct {
+		name string
+		vars map[string]string
+	}{
+		{name: "plan defaults", vars: withVars(nil)},
+		{name: "largest provider timeout with 1 retry", vars: withVars(map[string]string{"PROVIDER_TIMEOUT": "3424ms"})},
+		{name: "largest provider timeout with 0 retries", vars: withVars(map[string]string{"PROVIDER_TIMEOUT": "4499ms", "PROVIDER_MAX_RETRIES": "0"})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadConfig(env(tt.vars))
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+			deadline := providerDeadline(cfg)
+			if worst := provider.WorstCase(cfg.ProviderTimeout, cfg.ProviderMaxRetries); deadline < worst {
+				t.Errorf("providerDeadline = %v, shorter than the client's worst case %v", deadline, worst)
+			}
+			if total := readTimeout + deadline + application.SaveDeadline + responseMargin; total >= writeTimeout {
+				t.Errorf("request may take %v with providerDeadline %v, not below WriteTimeout %v", total, deadline, writeTimeout)
 			}
 		})
 	}

@@ -23,10 +23,10 @@ var errDBDown = errors.New("db down")
 // harness wires Execute with fresh fakes that share one event log.
 type harness struct {
 	log      *eventLog
-	provider *FakeProvider
-	repo     *FakeRepository
-	clock    *FakeClock
-	ids      *FakeIDGenerator
+	provider *fakeProvider
+	repo     *fakeRepository
+	clock    *fakeClock
+	ids      *fakeIDGenerator
 	uc       *Execute
 }
 
@@ -35,10 +35,10 @@ func newHarness(t *testing.T, result ProviderResult, providerErr error) *harness
 	log := &eventLog{}
 	h := &harness{
 		log:      log,
-		provider: &FakeProvider{Result: result, Err: providerErr, log: log},
-		repo:     &FakeRepository{log: log},
-		clock:    &FakeClock{T: testNow, log: log},
-		ids:      &FakeIDGenerator{ID: testTxID, log: log},
+		provider: &fakeProvider{Result: result, Err: providerErr, log: log},
+		repo:     &fakeRepository{log: log},
+		clock:    &fakeClock{T: testNow, log: log},
+		ids:      &fakeIDGenerator{ID: testTxID, log: log},
 	}
 	h.uc = NewExecute(h.provider, h.repo, h.clock, h.ids, domain.DefaultPolicy(), testProviderDeadline)
 	// Tests must not sleep: the backoff value is covered by its own test.
@@ -576,7 +576,7 @@ func TestExecute_NFR02_SaveStopsRetryingWhenItsDeadlinePasses(t *testing.T) {
 }
 
 func TestNewExecute_NFR02_PersistenceDefaults(t *testing.T) {
-	uc := NewExecute(&FakeProvider{}, &FakeRepository{}, &FakeClock{}, &FakeIDGenerator{}, domain.DefaultPolicy(), time.Second)
+	uc := NewExecute(&fakeProvider{}, &fakeRepository{}, &fakeClock{}, &fakeIDGenerator{}, domain.DefaultPolicy(), time.Second)
 	if uc.saveDeadline != 5*time.Second || uc.saveRetries != 2 || uc.saveBackoff <= 0 || uc.saveBackoff > 100*time.Millisecond {
 		t.Fatalf("defaults = deadline %v, retries %d, backoff %v; want 5s, 2, short backoff",
 			uc.saveDeadline, uc.saveRetries, uc.saveBackoff)

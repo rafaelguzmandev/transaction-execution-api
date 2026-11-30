@@ -174,41 +174,48 @@ func resolve(tx domain.Transaction, res ProviderResult, providerErr error) (doma
 			Err: fmt.Errorf("provider returned %s together with error: %s", res.Outcome, providerErr.Error()),
 		}
 	}
+	return resolveFailure(tx, providerErr)
+}
 
+// resolveFailure stores a technical provider error as FAILED or UNKNOWN and
+// returns the error the handler maps to HTTP. Uncertain errors are checked
+// first, so an error that matches both "never sent" and "maybe executed"
+// ends up UNKNOWN.
+func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transaction, error) {
 	var (
 		resolved domain.Transaction
-		sentinel error
 		err      error
 	)
-	// Uncertain errors are checked first, so an error that matches both
-	// "never sent" and "maybe executed" ends up UNKNOWN.
 	switch {
 	case errors.Is(providerErr, ErrProviderTimeout):
-		sentinel = ErrProviderTimeout
 		resolved, err = tx.MarkUnknown(FailureCodeProviderTimeout, failureMessageTimeout)
+		providerErr = uncertain(ErrProviderTimeout, providerErr)
 	case errors.Is(providerErr, ErrProviderInvalidResponse):
-		sentinel = ErrProviderInvalidResponse
 		resolved, err = tx.MarkUnknown(FailureCodeProviderInvalidResponse, failureMessageInvalidResponse)
+		providerErr = uncertain(ErrProviderInvalidResponse, providerErr)
 	case errors.Is(providerErr, ErrProviderUnavailable):
-		sentinel = ErrProviderUnavailable
 		resolved, err = tx.MarkFailed(FailureCodeProviderUnavailable, failureMessageUnavailable)
 	default:
 		// An error the gateway did not classify: we cannot tell where it failed.
-		providerErr = &InvalidResponseError{Err: providerErr}
 		resolved, err = tx.MarkUnknown(FailureCodeProviderInvalidResponse, failureMessageInvalidResponse)
+		providerErr = &InvalidResponseError{Err: providerErr}
 	}
 	if err != nil {
 		return domain.Transaction{}, err
 	}
+	return resolved, providerErr
+}
 
-	// A 503 tells the client that retrying is safe. An UNKNOWN must never
-	// carry ErrProviderUnavailable, or the handler could answer 503 and
-	// invite a duplicate movement.
-	if resolved.Status() == domain.StatusUnknown && errors.Is(providerErr, ErrProviderUnavailable) {
-		// Text only: wrapping would keep ErrProviderUnavailable in the chain.
-		providerErr = fmt.Errorf("%w: %s", sentinel, providerErr.Error())
+// uncertain returns the error of an UNKNOWN outcome. A 503 tells the client
+// that retrying is safe, so an UNKNOWN must never carry
+// ErrProviderUnavailable, or the handler could answer 503 and invite a
+// duplicate movement. When err matches it, only its text is kept, behind
+// sentinel: wrapping would keep ErrProviderUnavailable in the chain.
+func uncertain(sentinel, err error) error {
+	if !errors.Is(err, ErrProviderUnavailable) {
+		return err
 	}
-	return resolved, fmt.Errorf("transaction %s: %w", tx.ID(), providerErr)
+	return fmt.Errorf("%w: %s", sentinel, err.Error())
 }
 
 // applyResult turns a confirmed provider answer into EXECUTED or REJECTED.
