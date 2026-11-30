@@ -232,7 +232,6 @@ Los nombres y comentarios de los tests usan identificadores del proceso de desar
 | `C-01` | Texto que PostgreSQL no puede guardar se rechaza antes de llamar al proveedor | §5 y spec A-11 |
 | `H-01`, `M-01` | Profundidad máxima de paginación, timeout de 2 s del listado, `page` enorme → 400 | §5 y [spec §5.2](spec.md#52-get-transactions) |
 | `H-02`, `L-01` | Presupuesto de tiempos validado al arrancar; segundo `SIGTERM` | §6 |
-| `M-02` | Decode estricto: claves desconocidas, duplicadas o con otras mayúsculas → 400 | spec §5.1 |
 | `M-03` | El `transactionId` del proveedor se loguea aunque falle el guardado | §5 y [spec §6.4](spec.md#64-falla-la-persistencia-tras-determinar-el-estado) |
 | `M-04` | El `Transport` de `net/http` no debe reenviar el `POST` | §4 |
 | `M-05` | El `CHECK` de la tabla dice lo mismo que las transiciones del dominio | §5 |

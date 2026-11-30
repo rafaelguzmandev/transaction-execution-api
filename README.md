@@ -427,9 +427,9 @@ go test ./... -run S06 -v    # circuit breaker abierto
 | `internal/domain` | 100.0 % |
 | `internal/application` | 94.3 % |
 | `internal/adapters/provider` | 96.9 % |
-| `internal/adapters/httpapi` | 95.7 % |
+| `internal/adapters/httpapi` | 96.5 % |
 | `cmd/api` | 73.2 % |
-| **Total** | **84.4 %** |
+| **Total** | **84.3 %** |
 
 El total no incluye el repositorio de PostgreSQL ni el arranque completo de `cmd/api`, que se prueban en `make test-integration`.
 

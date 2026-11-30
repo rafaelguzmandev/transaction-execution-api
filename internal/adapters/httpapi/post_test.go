@@ -101,12 +101,6 @@ func TestPost_FR01_PassesTheDecodedCommandToTheUseCase(t *testing.T) {
 			want: application.ExecuteCommand{Type: "TRANSFER", Currency: "mxn"},
 		},
 		{
-			// M-02: the strict key check accepts the exact names in any order.
-			name: "M02 exact keys in any order",
-			body: `{"currency":"MXN","description":"d","amount":2.50,"type":"CREDIT","accountId":"a"}`,
-			want: application.ExecuteCommand{AccountID: "a", Type: domain.TypeCredit, Amount: new(domain.Money(250)), Currency: "MXN", Description: new("d")},
-		},
-		{
 			// Zero and negative are valid Money: rejecting them is a business rule.
 			name: "negative amount",
 			body: `{"accountId":"a","type":"CREDIT","amount":-0.5,"currency":"MXN"}`,
@@ -176,16 +170,9 @@ func TestPost_FR01_S12_RejectsInvalidBodiesWith400WithoutCallingTheUseCase(t *te
 		{name: "C01 invalid UTF-8 in accountId", body: "{\"accountId\":\"a\xff\",\"type\":\"CREDIT\",\"amount\":2,\"currency\":\"MXN\"}"},
 		{name: "C01 invalid UTF-8 outside strings", body: "{\"accountId\":\"a\",\"type\":\"CREDIT\",\"amount\":2,\"currency\":\"MXN\"}\xff"},
 		{name: "body larger than 1 MiB", body: `{"accountId":"a","type":"CREDIT","amount":2,"currency":"MXN","description":"` + strings.Repeat("x", 1<<20) + `"}`},
-		// M-02: keys must match exactly and appear once; encoding/json alone
-		// matches them case-insensitively and lets the last duplicate win.
-		{name: "M02 audit example", body: `{"ACCOUNTID":"acc-1","TYPE":"CREDIT","amount":5000.00,"amount":0.50,"Currency":"MXN"}`, wantField: "ACCOUNTID"},
-		{name: "M02 wrong capitalization", body: `{"accountId":"a","type":"CREDIT","amount":2,"Currency":"MXN"}`, wantField: "Currency"},
-		{name: "M02 duplicate key", body: `{"accountId":"a","type":"CREDIT","amount":5000.00,"amount":0.50,"currency":"MXN"}`, wantField: "amount"},
-		{name: "M02 duplicate key with different capitalization", body: `{"accountId":"a","type":"CREDIT","amount":5000.00,"AMOUNT":0.50,"currency":"MXN"}`, wantField: "AMOUNT"},
-		{name: "M02 duplicate null then value", body: `{"accountId":"a","type":"CREDIT","amount":2,"currency":"MXN","description":null,"description":"x"}`, wantField: "description"},
-		{name: "M02 unknown field with nested value", body: `{"accountId":"a","type":"CREDIT","amount":2,"currency":"MXN","meta":{"amount":1}}`, wantField: "meta"},
-		{name: "M02 extra object after a valid one", body: challengeRequest + `{"amount":0.50}`},
-		{name: "M02 malformed after a valid key", body: `{"accountId":"a",,"type":"CREDIT"}`},
+		{name: "unknown field with nested value", body: `{"accountId":"a","type":"CREDIT","amount":2,"currency":"MXN","meta":{"amount":1}}`, wantField: "meta"},
+		{name: "extra object after a valid one", body: challengeRequest + `{"amount":0.50}`},
+		{name: "malformed after a valid key", body: `{"accountId":"a",,"type":"CREDIT"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

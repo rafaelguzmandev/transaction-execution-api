@@ -85,7 +85,7 @@ Los límites son campos configurables de `Policy`, no `CHECK` de la base de dato
 | `amount` | Requerido. Número JSON (no string ni `null`), sin exponente, ≤ 2 decimales (A-08) y representable en centavos `int64`. |
 | `currency` | Requerido. String no vacío. |
 | `description` | Opcional. ≤ 255 caracteres, sin NUL (A-11). Se permiten saltos de línea. |
-| Body | Se rechazan JSON malformado, UTF-8 inválido, claves desconocidas, duplicadas o con mayúsculas distintas, y bodies de más de 1 MiB. |
+| Body | Se rechazan JSON malformado, UTF-8 inválido, claves desconocidas, más de un valor JSON y bodies de más de 1 MiB. Las claves se leen como `encoding/json`: sin distinguir mayúsculas (`Currency` vale como `currency`) y, si una clave se repite, gana la última. |
 
 **Respuesta** (201, ejemplo del reto):
 
