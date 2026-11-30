@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
@@ -89,15 +91,25 @@ func (h *handler) listTransactions(w http.ResponseWriter, r *http.Request) {
 var (
 	errBodyNotObject = errors.New("request body must be a single JSON object")
 	errBodyTooLarge  = errors.New("request body must not exceed 1 MiB")
+	errBodyNotUTF8   = errors.New("request body must be valid UTF-8")
 )
 
-// decodeJSON decodes exactly one JSON object as a T, rejecting unknown
-// fields, trailing data and bodies over maxBodyBytes. Errors are returned as
-// a format *domain.ValidationError so they map to 400 like any other.
+// decodeJSON decodes exactly one JSON object as a T, rejecting invalid UTF-8,
+// unknown fields, trailing data and bodies over maxBodyBytes. Errors are
+// returned as a format *domain.ValidationError so they map to 400 like any
+// other.
 func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	var zero T
-	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	dec := json.NewDecoder(body)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		return zero, bodyError(err)
+	}
+	// encoding/json would silently replace invalid UTF-8 with U+FFFD, so the
+	// text stored would not be the text received (C-01).
+	if !utf8.Valid(raw) {
+		return zero, bodyError(errBodyNotUTF8)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
 	// Decoding into a pointer tells a JSON null (pointer left nil) from an
@@ -129,6 +141,8 @@ func bodyError(err error) error {
 	switch {
 	case errors.As(err, &tooLarge):
 		msg = errBodyTooLarge.Error()
+	case errors.Is(err, errBodyNotUTF8):
+		msg = errBodyNotUTF8.Error()
 	case errors.Is(err, domain.ErrInvalidMoney):
 		// Money is only used by amount; its own message is generic.
 		field, msg = "amount", "amount must be a JSON number without exponent and with at most 2 decimals"

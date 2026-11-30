@@ -70,6 +70,9 @@ func ValidateAccountID(id string) *FieldError {
 	switch n := utf8.RuneCountInString(id); {
 	case n == 0:
 		msg = "accountId is required"
+	case !ValidIdentifier(id):
+		// Checked before the length: invalid UTF-8 would miscount runes.
+		msg = "accountId must be valid UTF-8 without control characters"
 	case n > maxAccountIDLength:
 		msg = fmt.Sprintf("accountId must be at most %d characters", maxAccountIDLength)
 	case strings.TrimSpace(id) != id:
@@ -96,7 +99,9 @@ type NewTransactionParams struct {
 
 // Transaction is an immutable money movement and its outcome. Fields are
 // unexported so the only way to change it is a Mark* method, which returns a
-// new value. Provider data (id, balance, executedAt) exists only in EXECUTED
+// new value. Every text it holds is storable in PostgreSQL (ValidText), so an
+// outcome the provider already executed never fails to persist because of
+// its text (C-01). Provider data (id, balance, executedAt) exists only in EXECUTED
 // and failure data only outside it, mirroring chk_tx_outcome in the database.
 type Transaction struct {
 	id             string
@@ -140,8 +145,13 @@ func NewTransaction(p NewTransactionParams) (Transaction, error) {
 	if p.Currency == "" {
 		invalid("currency", "currency is required")
 	}
-	if p.Description != nil && utf8.RuneCountInString(*p.Description) > maxDescriptionLength {
-		invalid("description", fmt.Sprintf("description must be at most %d characters", maxDescriptionLength))
+	if p.Description != nil {
+		switch {
+		case !ValidText(*p.Description):
+			invalid("description", "description must be valid UTF-8 without NUL characters")
+		case utf8.RuneCountInString(*p.Description) > maxDescriptionLength:
+			invalid("description", fmt.Sprintf("description must be at most %d characters", maxDescriptionLength))
+		}
 	}
 	if len(errs) > 0 {
 		return Transaction{}, &ValidationError{Kind: ErrInvalidRequest, Errors: errs}
@@ -217,6 +227,9 @@ func (t Transaction) MarkExecuted(providerTxID string, balance Money, executedAt
 	if providerTxID == "" {
 		return Transaction{}, fmt.Errorf("%w: EXECUTED requires a provider transaction id", ErrInvalidOutcome)
 	}
+	if !ValidText(providerTxID) {
+		return Transaction{}, fmt.Errorf("%w: provider transaction id is not storable text", ErrInvalidOutcome)
+	}
 	t.status = StatusExecuted
 	t.providerTransactionID = providerTxID
 	t.balanceAfter = balance
@@ -251,6 +264,9 @@ func (t Transaction) markFailure(status Status, code, message string, messageReq
 	}
 	if messageRequired && message == "" {
 		return Transaction{}, fmt.Errorf("%w: %s requires a failure message", ErrInvalidOutcome, status)
+	}
+	if !ValidText(code) || !ValidText(message) {
+		return Transaction{}, fmt.Errorf("%w: %s failure code or message is not storable text", ErrInvalidOutcome, status)
 	}
 	t.status = status
 	t.failureCode = code

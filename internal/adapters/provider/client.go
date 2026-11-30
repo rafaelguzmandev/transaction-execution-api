@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
@@ -43,6 +44,8 @@ var (
 	errContradiction    = errors.New("HTTP status contradicts the body status")
 	errUnknownStatus    = errors.New("unknown body status")
 	errIncomplete       = errors.New("incomplete answer")
+	errInvalidUTF8      = errors.New("response body is not valid UTF-8")
+	errInvalidText      = errors.New("field is not a valid identifier")
 )
 
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -247,6 +250,11 @@ const (
 // interpret turns a 2xx/4xx/5xx answer into a result or an invalid-response
 // error (spec §6.2, rows P-01…P-08).
 func (c *Client) interpret(code int, raw []byte) (application.ProviderResult, error) {
+	// Checked before decoding: encoding/json would silently replace invalid
+	// UTF-8 with U+FFFD, and we would store text the provider never sent.
+	if !utf8.Valid(raw) {
+		return application.ProviderResult{}, &application.InvalidResponseError{Err: errInvalidUTF8}
+	}
 	var body wireResponse
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return application.ProviderResult{}, &application.InvalidResponseError{Err: fmt.Errorf("decode body: %w", err)}
@@ -256,7 +264,7 @@ func (c *Client) interpret(code int, raw []byte) (application.ProviderResult, er
 	case body.Status == statusApproved && isSuccess(code):
 		return c.approval(body)
 	case body.Status == statusRejected && isFailure(code):
-		return rejection(body)
+		return c.rejection(body)
 	case body.Status == statusApproved, body.Status == statusRejected:
 		// P-03 (2xx + REJECTED) and P-07 (4xx/5xx + APPROVED).
 		return application.ProviderResult{}, &application.InvalidResponseError{
@@ -276,6 +284,14 @@ func (c *Client) approval(body wireResponse) (application.ProviderResult, error)
 	if body.TransactionID == "" {
 		return application.ProviderResult{}, &application.InvalidResponseError{
 			Err: fmt.Errorf("%w: approval without transactionId", errIncomplete),
+		}
+	}
+	// It is stored and used for reconciliation: a NUL or control character
+	// makes it untrustworthy and unstorable (C-01).
+	if !domain.ValidIdentifier(body.TransactionID) {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			ProviderTransactionID: body.TransactionID,
+			Err:                   fmt.Errorf("transactionId: %w", errInvalidText),
 		}
 	}
 	var balance domain.Money
@@ -305,17 +321,30 @@ func (c *Client) approval(body wireResponse) (application.ProviderResult, error)
 	}, nil
 }
 
-// rejection validates a REJECTED body (P-05/P-06/P-08). The code is opaque.
-func rejection(body wireResponse) (application.ProviderResult, error) {
+// rejection validates a REJECTED body (P-05/P-06/P-08). The code is opaque
+// but must be a valid identifier. message is optional: an unstorable one is
+// dropped with a warning, since the rejection itself is already confirmed.
+func (c *Client) rejection(body wireResponse) (application.ProviderResult, error) {
 	if body.Code == "" {
 		return application.ProviderResult{}, &application.InvalidResponseError{
 			Err: fmt.Errorf("%w: rejection without code", errIncomplete),
 		}
 	}
+	if !domain.ValidIdentifier(body.Code) {
+		return application.ProviderResult{}, &application.InvalidResponseError{
+			Err: fmt.Errorf("code: %w", errInvalidText),
+		}
+	}
+	message := body.Message
+	if !domain.ValidText(message) {
+		c.logger.Warn("provider rejection with an unstorable message; storing none",
+			slog.String("provider_code", body.Code))
+		message = ""
+	}
 	return application.ProviderResult{
 		Outcome: application.OutcomeRejected,
 		Code:    body.Code,
-		Message: body.Message,
+		Message: message,
 	}, nil
 }
 

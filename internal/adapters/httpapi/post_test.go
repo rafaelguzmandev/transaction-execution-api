@@ -165,6 +165,10 @@ func TestPost_FR01_S12_RejectsInvalidBodiesWith400WithoutCallingTheUseCase(t *te
 		{name: "amount with 3 decimals", body: `{"accountId":"a","type":"CREDIT","amount":10.001,"currency":"MXN"}`, wantField: "amount"},
 		{name: "amount with 3 decimals, trailing zero", body: `{"accountId":"a","type":"CREDIT","amount":10.000,"currency":"MXN"}`, wantField: "amount"},
 		{name: "amount out of range", body: `{"accountId":"a","type":"CREDIT","amount":92233720368547758.08,"currency":"MXN"}`, wantField: "amount"},
+		// C-01: encoding/json would silently turn invalid UTF-8 into U+FFFD.
+		{name: "C01 invalid UTF-8 in description", body: "{\"accountId\":\"a\",\"type\":\"CREDIT\",\"amount\":2,\"currency\":\"MXN\",\"description\":\"caf\xe9\"}"},
+		{name: "C01 invalid UTF-8 in accountId", body: "{\"accountId\":\"a\xff\",\"type\":\"CREDIT\",\"amount\":2,\"currency\":\"MXN\"}"},
+		{name: "C01 invalid UTF-8 outside strings", body: "{\"accountId\":\"a\",\"type\":\"CREDIT\",\"amount\":2,\"currency\":\"MXN\"}\xff"},
 		{name: "body larger than 1 MiB", body: `{"accountId":"a","type":"CREDIT","amount":2,"currency":"MXN","description":"` + strings.Repeat("x", 1<<20) + `"}`},
 	}
 	for _, tt := range tests {
