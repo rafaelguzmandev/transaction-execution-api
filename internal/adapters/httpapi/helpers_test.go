@@ -65,7 +65,7 @@ type server struct {
 func newServer() *server {
 	s := &server{exec: &fakeExecutor{}, list: &fakeLister{}, logs: &bytes.Buffer{}}
 	logger := slog.New(slog.NewJSONHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	s.handler = New(s.exec, s.list, fixedClock{t: challengeCreatedAt}, logger)
+	s.handler = WithRequestID(New(s.exec, s.list, fixedClock{t: challengeCreatedAt}, logger))
 	return s
 }
 

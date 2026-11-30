@@ -8,13 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -52,7 +49,7 @@ func WorstCase(timeout time.Duration, maxRetries int) time.Duration {
 }
 
 // Errors for answers that are not a confirmed approval or rejection. They are
-// always wrapped in an *application.InvalidResponseError.
+// always wrapped by invalidResponse.
 var (
 	errBodyTooLarge     = fmt.Errorf("response body larger than %d bytes", maxResponseBytes)
 	errUnexpectedStatus = errors.New("unexpected HTTP status")
@@ -60,7 +57,7 @@ var (
 	errUnknownStatus    = errors.New("unknown body status")
 	errIncomplete       = errors.New("incomplete answer")
 	errInvalidUTF8      = errors.New("response body is not valid UTF-8")
-	errInvalidText      = errors.New("field is not a valid identifier")
+	errInvalidText      = errors.New("field is not storable text")
 )
 
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -131,7 +128,7 @@ func newClient(cfg Config, dial dialFunc) (*Client, error) {
 	return &Client{
 		http: &http.Client{
 			Transport: transport,
-			// A 302 would turn the POST into a GET; a 3xx is P-09 instead.
+			// A 302 would turn the POST into a GET; a 3xx is an invalid answer instead.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -210,18 +207,16 @@ func (c *Client) attempt(ctx context.Context, body []byte) (application.Provider
 	// 1xx (only 101 reaches here) and 3xx are never valid: classify them
 	// without reading a body that may never end.
 	if !isSuccess(resp.StatusCode) && !isFailure(resp.StatusCode) {
-		return application.ProviderResult{}, resp.StatusCode, &application.InvalidResponseError{
-			Err: fmt.Errorf("%w %d", errUnexpectedStatus, resp.StatusCode),
-		}
+		return application.ProviderResult{}, resp.StatusCode, invalidResponse(fmt.Errorf("%w %d", errUnexpectedStatus, resp.StatusCode))
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		// The answer broke mid-body (P-10/P-11): there is no complete answer.
+		// The answer broke mid-body (timeout or reset): there is no complete answer.
 		return application.ProviderResult{}, 0, classifyTransportError(err)
 	}
 	if len(raw) > maxResponseBytes {
-		return application.ProviderResult{}, resp.StatusCode, &application.InvalidResponseError{Err: errBodyTooLarge}
+		return application.ProviderResult{}, resp.StatusCode, invalidResponse(errBodyTooLarge)
 	}
 	res, err := c.interpret(resp.StatusCode, raw)
 	return res, resp.StatusCode, err
@@ -242,7 +237,12 @@ func classifyTransportError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
 		return fmt.Errorf("%w: %w", application.ErrProviderTimeout, err)
 	}
-	return &application.InvalidResponseError{Err: err}
+	return invalidResponse(err)
+}
+
+// invalidResponse classifies err as an answer that may hide an execution.
+func invalidResponse(err error) error {
+	return fmt.Errorf("%w: %w", application.ErrProviderInvalidResponse, err)
 }
 
 // isDialError reports whether err comes from establishing the TCP connection
@@ -254,9 +254,9 @@ func isDialError(err error) bool {
 }
 
 // wireResponse holds both provider bodies. balance and executedAt are kept
-// raw so a bad value in them does not hide the transactionId (logged for
-// reconciliation, spec §6.3). Unknown fields are ignored on purpose: the
-// provider may add fields without breaking us.
+// raw and parsed only in an approval, so a stray value in a rejection does
+// not turn it into an invalid answer. Unknown fields are ignored on purpose:
+// the provider may add fields without breaking us.
 type wireResponse struct {
 	Status        string          `json:"status"`
 	TransactionID string          `json:"transactionId"`
@@ -272,16 +272,16 @@ const (
 )
 
 // interpret turns a 2xx/4xx/5xx answer into a result or an invalid-response
-// error (spec §6.2, rows P-01…P-08).
+// error (spec §6.2).
 func (c *Client) interpret(code int, raw []byte) (application.ProviderResult, error) {
 	// Checked before decoding: encoding/json would silently replace invalid
 	// UTF-8 with U+FFFD, and we would store text the provider never sent.
 	if !utf8.Valid(raw) {
-		return application.ProviderResult{}, &application.InvalidResponseError{Err: errInvalidUTF8}
+		return application.ProviderResult{}, invalidResponse(errInvalidUTF8)
 	}
 	var body wireResponse
 	if err := json.Unmarshal(raw, &body); err != nil {
-		return application.ProviderResult{}, &application.InvalidResponseError{Err: fmt.Errorf("decode body: %w", err)}
+		return application.ProviderResult{}, invalidResponse(fmt.Errorf("decode body: %w", err))
 	}
 
 	switch {
@@ -290,43 +290,31 @@ func (c *Client) interpret(code int, raw []byte) (application.ProviderResult, er
 	case body.Status == statusRejected && isFailure(code):
 		return c.rejection(body)
 	case body.Status == statusApproved, body.Status == statusRejected:
-		// P-03 (2xx + REJECTED) and P-07 (4xx/5xx + APPROVED).
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			ProviderTransactionID: body.TransactionID,
-			Err:                   fmt.Errorf("%w: HTTP %d with %s", errContradiction, code, body.Status),
-		}
+		// 2xx + REJECTED or 4xx/5xx + APPROVED: a contradiction.
+		return application.ProviderResult{}, invalidResponse(fmt.Errorf("%w: HTTP %d with %s", errContradiction, code, body.Status))
 	default:
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			Err: fmt.Errorf("%w %q with HTTP %d", errUnknownStatus, body.Status, code),
-		}
+		return application.ProviderResult{}, invalidResponse(fmt.Errorf("%w %q with HTTP %d", errUnknownStatus, body.Status, code))
 	}
 }
 
-// approval validates an APPROVED body (P-01/P-02). executedAt is optional:
+// approval validates an APPROVED body. executedAt is optional:
 // the approval is already confirmed, so a bad value only logs a warning.
 func (c *Client) approval(body wireResponse) (application.ProviderResult, error) {
-	if body.TransactionID == "" {
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			Err: fmt.Errorf("%w: approval without transactionId", errIncomplete),
-		}
-	}
-	// From here on the provider id was read, so every rejection of the
-	// answer keeps it for the reconciliation log (P-02).
 	invalid := func(err error) (application.ProviderResult, error) {
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			ProviderTransactionID: body.TransactionID,
-			Err:                   err,
-		}
+		return application.ProviderResult{}, invalidResponse(err)
 	}
-	// It is stored and used for reconciliation: a NUL or control character
-	// makes it untrustworthy, and PostgreSQL could not store a NUL.
-	if !domain.ValidIdentifier(body.TransactionID) {
+	if body.TransactionID == "" {
+		return invalid(fmt.Errorf("%w: approval without transactionId", errIncomplete))
+	}
+	// It is stored after the money moved: text PostgreSQL rejects would
+	// fail that INSERT.
+	if !domain.ValidText(body.TransactionID) {
 		return invalid(fmt.Errorf("transactionId: %w", errInvalidText))
 	}
 	if len(body.Balance) == 0 {
 		return invalid(fmt.Errorf("%w: approval without balance", errIncomplete))
 	}
-	balance, err := parseBalance(body.Balance)
+	balance, err := domain.ParseMoney(string(body.Balance))
 	if err != nil {
 		return invalid(fmt.Errorf("balance: %w", err))
 	}
@@ -344,19 +332,15 @@ func (c *Client) approval(body wireResponse) (application.ProviderResult, error)
 	}, nil
 }
 
-// rejection validates a REJECTED body (P-05/P-06/P-08). The code is opaque
-// but must be a valid identifier. message is optional: an unstorable one is
+// rejection validates a REJECTED body (4xx or 5xx). The code is opaque
+// but must be storable text. message is optional: an unstorable one is
 // dropped with a warning, since the rejection itself is already confirmed.
 func (c *Client) rejection(body wireResponse) (application.ProviderResult, error) {
 	if body.Code == "" {
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			Err: fmt.Errorf("%w: rejection without code", errIncomplete),
-		}
+		return application.ProviderResult{}, invalidResponse(fmt.Errorf("%w: rejection without code", errIncomplete))
 	}
-	if !domain.ValidIdentifier(body.Code) {
-		return application.ProviderResult{}, &application.InvalidResponseError{
-			Err: fmt.Errorf("code: %w", errInvalidText),
-		}
+	if !domain.ValidText(body.Code) {
+		return application.ProviderResult{}, invalidResponse(fmt.Errorf("code: %w", errInvalidText))
 	}
 	message := body.Message
 	if !domain.ValidText(message) {
@@ -369,35 +353,6 @@ func (c *Client) rejection(body wireResponse) (application.ProviderResult, error
 		Code:    body.Code,
 		Message: message,
 	}, nil
-}
-
-// maxBalanceExponent bounds the exponent of a balance: any larger one cannot
-// fit in int64 cents, and it keeps big.Rat from computing 10^huge.
-const maxBalanceExponent = 30
-
-// parseBalance reads the provider balance. Our API is strict, but here we are
-// the reader of someone else's JSON: a provider that serialises doubles may
-// write 1.0E7, and rejecting a confirmed approval over its notation would
-// store it as UNKNOWN. The value must still be exact in cents and fit int64.
-func parseBalance(raw json.RawMessage) (domain.Money, error) {
-	s := string(raw)
-	_, exp, hasExp := strings.Cut(strings.ToLower(s), "e")
-	if !hasExp {
-		return domain.ParseMoney(s)
-	}
-	// raw is one JSON value; only a number has an integer after its "e".
-	if e, err := strconv.Atoi(exp); err != nil || e < -maxBalanceExponent || e > maxBalanceExponent {
-		return 0, fmt.Errorf("%w: unsupported exponent", domain.ErrInvalidMoney)
-	}
-	r, ok := new(big.Rat).SetString(s)
-	if !ok {
-		return 0, fmt.Errorf("%w: not a number", domain.ErrInvalidMoney)
-	}
-	cents := r.Mul(r, big.NewRat(100, 1))
-	if !cents.IsInt() || !cents.Num().IsInt64() {
-		return 0, fmt.Errorf("%w: not an exact amount of cents in range", domain.ErrInvalidMoney)
-	}
-	return domain.Money(cents.Num().Int64()), nil
 }
 
 // parseExecutedAt reads an RFC 3339 string as UTC. ok is false when it is

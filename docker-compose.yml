@@ -24,11 +24,11 @@ services:
       SHUTDOWN_TIMEOUT: "20s"
       LOG_LEVEL: "info"
     # Compose's default stop grace period is 10s; the API may need up to
-    # SHUTDOWN_TIMEOUT to drain in-flight requests (plan §8).
+    # SHUTDOWN_TIMEOUT to drain in-flight requests.
     stop_grace_period: 25s
     healthcheck:
       # Readiness, not liveness: /readyz pings the database. The runtime image
-      # (T15) is alpine, whose busybox provides wget.
+      # is alpine, whose busybox provides wget.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
       interval: 5s
       timeout: 3s

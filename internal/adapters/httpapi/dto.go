@@ -32,7 +32,7 @@ func (r createTransactionRequest) command() application.ExecuteCommand {
 
 // transactionResponse is a transaction as the API returns it. The 10 fields
 // of FR-09 have no omitempty: nullable ones are written as null. Only the
-// failure fields, an extension (E-02), are omitted when empty.
+// failure fields, an extension, are omitted when empty.
 type transactionResponse struct {
 	ID                    string        `json:"id"`
 	AccountID             string        `json:"accountId"`
@@ -73,7 +73,7 @@ func newTransactionResponse(tx domain.Transaction) transactionResponse {
 	return res
 }
 
-// pageResponse is the body of GET /transactions (A-07, E-05).
+// pageResponse is the body of GET /transactions (spec §5.2).
 type pageResponse struct {
 	Data    []transactionResponse `json:"data"`
 	Page    int                   `json:"page"`
@@ -91,9 +91,9 @@ func newPageResponse(res application.ListResult) pageResponse {
 }
 
 // parseListQuery reads the GET /transactions parameters. It only rejects
-// what cannot be represented in application.ListQuery (non-integers,
-// repeated parameters); ranges and enums are validated by the use case.
-// Unknown parameters are ignored.
+// non-integers for page and limit; ranges and enums are validated by the use
+// case. A repeated parameter uses its first value, and unknown ones are
+// ignored.
 func parseListQuery(values url.Values) (application.ListQuery, error) {
 	var (
 		q    application.ListQuery
@@ -102,18 +102,12 @@ func parseListQuery(values url.Values) (application.ListQuery, error) {
 	invalid := func(field, msg string) {
 		errs = append(errs, domain.FieldError{Code: domain.CodeInvalidRequest, Field: field, Message: msg})
 	}
-	// single returns the parameter's value, or nil if absent. A repeated
-	// parameter is ambiguous (status=A&status=B is not an OR), so it is an error.
+	// single returns the parameter's first value, or nil if absent.
 	single := func(name string) *string {
-		vs, ok := values[name]
-		if !ok {
+		if !values.Has(name) {
 			return nil
 		}
-		if len(vs) > 1 {
-			invalid(name, name+" must not be repeated")
-			return nil
-		}
-		return &vs[0]
+		return new(values.Get(name))
 	}
 	integer := func(name string) *int {
 		v := single(name)

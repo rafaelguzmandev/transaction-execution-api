@@ -11,22 +11,22 @@ import (
 var (
 	// ErrProviderUnavailable means the request surely never reached the
 	// provider: the connection could not be established after the safe
-	// retries, or the circuit breaker was open (P-12, P-13). → FAILED, 503.
+	// retries, or the circuit breaker was open. → FAILED, 503.
 	ErrProviderUnavailable = errors.New("provider unavailable")
 
 	// ErrProviderTimeout means the connection was established but no answer
-	// arrived in time, so the provider may have executed it (P-10). → UNKNOWN, 504.
+	// arrived in time, so the provider may have executed it. → UNKNOWN, 504.
 	ErrProviderTimeout = errors.New("provider timeout")
 
 	// ErrProviderInvalidResponse means the provider answered something that
 	// is not a valid approval or rejection, or the connection broke after
-	// sending (P-02…P-04, P-07…P-09, P-11). → UNKNOWN, 502.
+	// sending. → UNKNOWN, 502.
 	ErrProviderInvalidResponse = errors.New("provider invalid response")
 )
 
 // CircuitOpenError is an ErrProviderUnavailable returned without calling the
 // provider because the circuit breaker is open, or half-open with all its
-// probes in flight (P-13). The request surely never left → FAILED, 503.
+// probes in flight. The request surely never left → FAILED, 503.
 type CircuitOpenError struct {
 	// RetryAfter is how long the client should wait before retrying; the
 	// handler sends it as the Retry-After header.
@@ -38,7 +38,7 @@ func (e *CircuitOpenError) Error() string {
 }
 
 // Unwrap makes errors.Is(err, ErrProviderUnavailable) true, so the use case
-// stores it as FAILED exactly like P-12.
+// stores it as FAILED exactly like a connection that could not be opened.
 func (e *CircuitOpenError) Unwrap() error { return ErrProviderUnavailable }
 
 // ErrPersistence means the transaction could not be saved after its retries
@@ -46,15 +46,13 @@ func (e *CircuitOpenError) Unwrap() error { return ErrProviderUnavailable }
 var ErrPersistence = errors.New("persistence failed")
 
 // PersistenceError is the ErrPersistence returned by Execute. It keeps what
-// is needed to reconcile the unsaved outcome from the log. OutcomeErr is
+// is needed to reconcile the unsaved outcome from the log, next to the
+// transaction Execute returns with it. OutcomeErr is
 // deliberately not unwrapped, so errors.Is never matches a provider sentinel
 // and PERSISTENCE_FAILED always prevails.
 type PersistenceError struct {
 	// TransactionID is our id of the unsaved transaction.
 	TransactionID string
-	// ProviderTransactionID is the provider's id if it was known: from the
-	// EXECUTED transaction or from an invalid response (P-02); else "".
-	ProviderTransactionID string
 	// OutcomeErr is the provider error behind a FAILED or UNKNOWN outcome;
 	// nil for EXECUTED and REJECTED. For logs only.
 	OutcomeErr error
@@ -72,31 +70,6 @@ func (e *PersistenceError) Error() string {
 
 // Unwrap exposes ErrPersistence and the save cause, never OutcomeErr.
 func (e *PersistenceError) Unwrap() []error { return []error{ErrPersistence, e.Err} }
-
-// InvalidResponseError is an ErrProviderInvalidResponse that keeps the
-// provider's transaction id when it could be read (P-02), only so it can be
-// logged for reconciliation; it never turns the transaction into EXECUTED.
-type InvalidResponseError struct {
-	// ProviderTransactionID is the provider's id, or "" if it was not readable.
-	ProviderTransactionID string
-	// Err is the underlying cause (decode error, contradiction...); may be nil.
-	Err error
-}
-
-func (e *InvalidResponseError) Error() string {
-	if e.Err == nil {
-		return ErrProviderInvalidResponse.Error()
-	}
-	return ErrProviderInvalidResponse.Error() + ": " + e.Err.Error()
-}
-
-// Unwrap lets errors.Is match both ErrProviderInvalidResponse and the cause.
-func (e *InvalidResponseError) Unwrap() []error {
-	if e.Err == nil {
-		return []error{ErrProviderInvalidResponse}
-	}
-	return []error{ErrProviderInvalidResponse, e.Err}
-}
 
 // ErrQueryTimeout means a GET /transactions query did not finish within
 // ListTimeout and was cancelled. Retrying is safe: nothing changed.

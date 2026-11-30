@@ -315,9 +315,9 @@ func TestNewHandler_NFR03_Routes(t *testing.T) {
 	}
 }
 
-// E-07: an incoming id is kept as-is on every route, the API included,
-// where the middleware runs twice (here and inside httpapi.New).
-func TestNewHandler_NFR03_KeepsTheIncomingRequestID(t *testing.T) {
+// E-07: every route, probes and 404s included, answers with an id of its
+// own, never the incoming one.
+func TestNewHandler_NFR03_EveryRouteGetsItsOwnRequestID(t *testing.T) {
 	for _, path := range []string{"/healthz", "/readyz", "/transactions", "/nope"} {
 		t.Run(path, func(t *testing.T) {
 			app := newTestApp(pinger{})
@@ -327,8 +327,8 @@ func TestNewHandler_NFR03_KeepsTheIncomingRequestID(t *testing.T) {
 
 			app.handler.ServeHTTP(rec, req)
 
-			if got := rec.Header().Get("X-Request-Id"); got != "req-42" {
-				t.Errorf("X-Request-Id = %q, want the incoming req-42", got)
+			if got := rec.Header().Get("X-Request-Id"); got == "" || got == "req-42" {
+				t.Errorf("X-Request-Id = %q, want a generated id", got)
 			}
 		})
 	}

@@ -184,7 +184,6 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 		wantOutcome application.ProviderOutcome // set for confirmed answers
 		wantResult  application.ProviderResult  // compared when wantOutcome is set
 		wantErr     error                       // sentinel otherwise
-		wantProvTx  string                      // InvalidResponseError.ProviderTransactionID
 	}{
 		// P-01: 2xx + valid approval → EXECUTED.
 		{
@@ -194,26 +193,6 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 				Outcome: application.OutcomeApproved, TransactionID: "txn-789",
 				Balance: 550000, ExecutedAt: time.Date(2025, 3, 15, 10, 30, 0, 0, time.UTC),
 			},
-		},
-		// A provider that serialises doubles may write 1.0E7 (Java does from
-		// 10^7 on): an exact value in cents is still a confirmed approval.
-		{
-			name: "P01 balance with exponent", status: 200,
-			body:        `{"transactionId":"txn-789","status":"APPROVED","balance":1.0E7}`,
-			wantOutcome: application.OutcomeApproved,
-			wantResult:  application.ProviderResult{Outcome: application.OutcomeApproved, TransactionID: "txn-789", Balance: 1_000_000_000},
-		},
-		{
-			name: "P01 balance with explicit positive exponent", status: 200,
-			body:        `{"transactionId":"txn-789","status":"APPROVED","balance":1.5E+2}`,
-			wantOutcome: application.OutcomeApproved,
-			wantResult:  application.ProviderResult{Outcome: application.OutcomeApproved, TransactionID: "txn-789", Balance: 15000},
-		},
-		{
-			name: "P01 balance with negative exponent and cents", status: 200,
-			body:        `{"transactionId":"txn-789","status":"APPROVED","balance":-1234.5e-1}`,
-			wantOutcome: application.OutcomeApproved,
-			wantResult:  application.ProviderResult{Outcome: application.OutcomeApproved, TransactionID: "txn-789", Balance: -12345},
 		},
 		{
 			name: "P01 201 APPROVED negative balance with cents", status: 201,
@@ -261,14 +240,13 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 		{name: "S20 P02 missing transactionId", status: 200, body: `{"status":"APPROVED","balance":5500.00}`, wantErr: application.ErrProviderInvalidResponse},
 		{name: "P02 empty transactionId", status: 200, body: `{"transactionId":"","status":"APPROVED","balance":5500.00}`, wantErr: application.ErrProviderInvalidResponse},
 		{name: "P02 transactionId of wrong type", status: 200, body: `{"transactionId":789,"status":"APPROVED","balance":5500.00}`, wantErr: application.ErrProviderInvalidResponse},
-		{name: "P02 missing balance", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED"}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P02 null balance", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":null}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P02 balance as string", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":"5500.00"}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "S20 P02 balance with 3 decimals", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":5500.001}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P02 balance with exponent below a cent", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":1e-3}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P02 balance with exponent out of range", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":1e30}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P02 balance with huge exponent", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":1e999999999}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "P02 balance out of range", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":99999999999999999999}`, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
+		{name: "P02 missing balance", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED"}`, wantErr: application.ErrProviderInvalidResponse},
+		{name: "P02 null balance", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":null}`, wantErr: application.ErrProviderInvalidResponse},
+		{name: "P02 balance as string", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":"5500.00"}`, wantErr: application.ErrProviderInvalidResponse},
+		{name: "S20 P02 balance with 3 decimals", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":5500.001}`, wantErr: application.ErrProviderInvalidResponse},
+		// The balance follows the same grammar as amount: no exponent.
+		{name: "P02 balance with exponent", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":1.0E7}`, wantErr: application.ErrProviderInvalidResponse},
+		{name: "P02 balance out of range", status: 200, body: `{"transactionId":"txn-789","status":"APPROVED","balance":99999999999999999999}`, wantErr: application.ErrProviderInvalidResponse},
 
 		// P-03: 2xx + REJECTED is a contradiction → UNKNOWN.
 		{name: "S19 P03 200 REJECTED", status: 200, body: rejectedBody, wantErr: application.ErrProviderInvalidResponse},
@@ -317,8 +295,8 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 		},
 
 		// P-07: 4xx/5xx + APPROVED is a contradiction → UNKNOWN.
-		{name: "S19 P07 422 APPROVED", status: 422, body: approvedBody, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
-		{name: "S19 P07 500 APPROVED", status: 500, body: approvedBody, wantErr: application.ErrProviderInvalidResponse, wantProvTx: "txn-789"},
+		{name: "S19 P07 422 APPROVED", status: 422, body: approvedBody, wantErr: application.ErrProviderInvalidResponse},
+		{name: "S19 P07 500 APPROVED", status: 500, body: approvedBody, wantErr: application.ErrProviderInvalidResponse},
 
 		// P-08: 4xx/5xx + invalid body → UNKNOWN.
 		{name: "P08 500 HTML", status: 500, body: `<html>Internal Server Error</html>`, wantErr: application.ErrProviderInvalidResponse},
@@ -365,13 +343,6 @@ func TestClient_FR11_ResponseMatrix(t *testing.T) {
 			assertOnlySentinel(t, err, tt.wantErr)
 			if got != (application.ProviderResult{}) {
 				t.Errorf("result = %+v, want zero value alongside an error", got)
-			}
-			var invalid *application.InvalidResponseError
-			if !errors.As(err, &invalid) {
-				t.Fatalf("error %T is not *InvalidResponseError", err)
-			}
-			if invalid.ProviderTransactionID != tt.wantProvTx {
-				t.Errorf("ProviderTransactionID = %q, want %q", invalid.ProviderTransactionID, tt.wantProvTx)
 			}
 		})
 	}

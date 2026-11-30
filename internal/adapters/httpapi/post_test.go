@@ -311,7 +311,7 @@ func TestPost_FR11_MapsProviderErrorsToProblems(t *testing.T) {
 			tx: func(t *testing.T) domain.Transaction {
 				return unknownTx(t, application.FailureCodeProviderInvalidResponse)
 			},
-			err:    fmt.Errorf("transaction tx-unknown: %w", &application.InvalidResponseError{Err: errors.New("bad json")}),
+			err:    fmt.Errorf("transaction tx-unknown: %w", fmt.Errorf("%w: bad json", application.ErrProviderInvalidResponse)),
 			status: http.StatusBadGateway,
 			want: `{
 			  "type": "/problems/provider-invalid-response",
@@ -388,7 +388,7 @@ func TestPost_S13_S24_MapsPersistenceFailureTo500WithReconciliationData(t *testi
 			  "type": "/problems/persistence-failed",
 			  "title": "Transaction could not be recorded",
 			  "status": 500,
-			  "detail": "The provider confirmed the execution, but the transaction could not be recorded locally. Do not retry it; it will be reconciled using transactionId and providerTransactionId.",
+			  "detail": "The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId.",
 			  "code": "PERSISTENCE_FAILED",
 			  "transactionId": "uuid-generado",
 			  "transactionStatus": "EXECUTED",
@@ -404,7 +404,7 @@ func TestPost_S13_S24_MapsPersistenceFailureTo500WithReconciliationData(t *testi
 			  "type": "/problems/persistence-failed",
 			  "title": "Transaction could not be recorded",
 			  "status": 500,
-			  "detail": "The transaction could not be recorded locally and the provider may have executed it. Do not retry it automatically; it requires reconciliation using transactionId.",
+			  "detail": "The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId.",
 			  "code": "PERSISTENCE_FAILED",
 			  "transactionId": "tx-unknown",
 			  "transactionStatus": "UNKNOWN"
@@ -418,7 +418,7 @@ func TestPost_S13_S24_MapsPersistenceFailureTo500WithReconciliationData(t *testi
 			  "type": "/problems/persistence-failed",
 			  "title": "Transaction could not be recorded",
 			  "status": 500,
-			  "detail": "The provider did not execute the transaction, but its result could not be recorded locally.",
+			  "detail": "The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId.",
 			  "code": "PERSISTENCE_FAILED",
 			  "transactionId": "tx-rejected",
 			  "transactionStatus": "REJECTED"
@@ -432,7 +432,7 @@ func TestPost_S13_S24_MapsPersistenceFailureTo500WithReconciliationData(t *testi
 			  "type": "/problems/persistence-failed",
 			  "title": "Transaction could not be recorded",
 			  "status": 500,
-			  "detail": "The provider did not execute the transaction, but its result could not be recorded locally.",
+			  "detail": "The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId.",
 			  "code": "PERSISTENCE_FAILED",
 			  "transactionId": "tx-failed",
 			  "transactionStatus": "FAILED"

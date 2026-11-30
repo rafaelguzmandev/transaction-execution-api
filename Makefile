@@ -112,7 +112,7 @@ e2e: e2e-guard ## Run the e2e tests against a fresh, isolated compose project, t
 	E2E_API_URL=$(E2E_API_URL) E2E_WIREMOCK_URL=$(E2E_WIREMOCK_URL) \
 	go test -race -count=1 -tags e2e ./test/e2e/...
 
-# Performance evidence (T18). Both run psql inside compose's postgres container
+# Performance evidence. Both run psql inside compose's postgres container
 # (no local psql needed) against the stack started with `make up`.
 PSQL := docker compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U app -d transactions
 

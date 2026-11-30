@@ -39,7 +39,7 @@ type ListQuery struct {
 }
 
 // ListResult is one page of transactions. HasNext tells whether a later page
-// has at least one row; there is no total count on purpose (A-07).
+// has at least one row; there is no total count on purpose (COUNT(*) cost).
 type ListResult struct {
 	Items   []domain.Transaction
 	Page    int

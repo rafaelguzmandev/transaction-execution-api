@@ -125,8 +125,8 @@ func TestGet_FR10_EmptyPageHasAnEmptyArray(t *testing.T) {
 	assertJSON(t, rec.Body.Bytes(), `{"data": [], "page": 1, "limit": 20, "hasNext": false}`)
 }
 
-// S-16 values that are not even integers, or repeated parameters, are
-// rejected by the handler before the use case.
+// S-16 values that are not even integers are rejected by the handler
+// before the use case.
 func TestGet_FR10_S16_RejectsUnparsableParametersWith400(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -137,8 +137,6 @@ func TestGet_FR10_S16_RejectsUnparsableParametersWith400(t *testing.T) {
 		{name: "page empty", target: "/transactions?page=", wantField: "page"},
 		{name: "limit decimal", target: "/transactions?limit=1.5", wantField: "limit"},
 		{name: "limit overflow", target: "/transactions?limit=99999999999999999999", wantField: "limit"},
-		{name: "status repeated", target: "/transactions?status=EXECUTED&status=UNKNOWN", wantField: "status"},
-		{name: "accountId repeated", target: "/transactions?accountId=a&accountId=b", wantField: "accountId"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -157,6 +155,19 @@ func TestGet_FR10_S16_RejectsUnparsableParametersWith400(t *testing.T) {
 				t.Errorf("problem = %+v, want one INVALID_REQUEST on %q", p, tt.wantField)
 			}
 		})
+	}
+}
+
+// A repeated parameter uses its first value, as url.Values.Get does.
+func TestGet_FR10_RepeatedParameterUsesTheFirstValue(t *testing.T) {
+	s := newServer()
+
+	rec := s.get("/transactions?status=EXECUTED&status=UNKNOWN&accountId=a&accountId=b")
+
+	assertStatus(t, rec, http.StatusOK)
+	q := s.list.got
+	if q.Status == nil || *q.Status != domain.StatusExecuted || q.AccountID == nil || *q.AccountID != "a" {
+		t.Errorf("query = %+v, want status EXECUTED and accountId a", q)
 	}
 }
 

@@ -12,47 +12,21 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
-const (
-	requestIDHeader    = "X-Request-Id"
-	maxRequestIDLength = 128
-)
+const requestIDHeader = "X-Request-Id"
 
 type requestIDKey struct{}
 
-// WithRequestID reuses the caller's X-Request-Id when it is safe to log, or
-// generates one, and exposes it in the context and the response header.
-// New applies it to the API, and main to every route (probes and 404s
-// included); when nested, the outer id is kept, so a request has one id.
+// WithRequestID gives every request a new id, exposed in the context (for
+// the logs) and in the X-Request-Id response header. The id is always ours:
+// an incoming header is ignored, so nothing the client sends reaches the
+// logs. Apply it once, around every route.
 func WithRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := r.Context().Value(requestIDKey{}).(string); ok {
-			next.ServeHTTP(w, r)
-			return
-		}
-		id := r.Header.Get(requestIDHeader)
-		if !validRequestID(id) {
-			// 26 random base32 characters (130 bits).
-			id = rand.Text()
-		}
+		// 26 random base32 characters (130 bits).
+		id := rand.Text()
 		w.Header().Set(requestIDHeader, id)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id)))
 	})
-}
-
-// validRequestID accepts 1–128 characters of [A-Za-z0-9._-]: enough for
-// UUIDs and common tracing ids, and nothing that could forge a log line.
-func validRequestID(id string) bool {
-	if id == "" || len(id) > maxRequestIDLength {
-		return false
-	}
-	for i := range len(id) {
-		c := id[i]
-		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.'
-		if !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // withRequestIDAttr adds the request id of ctx, if any, to logger.

@@ -128,25 +128,9 @@ func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Tran
 	}
 
 	if err := uc.save(ctx, resolved); err != nil {
-		return resolved, persistenceError(resolved, outcomeErr, err)
+		return resolved, &PersistenceError{TransactionID: resolved.ID(), OutcomeErr: outcomeErr, Err: err}
 	}
 	return resolved, outcomeErr
-}
-
-// persistenceError builds the ErrPersistence of an outcome that could not be
-// saved, keeping the provider id and error for the reconciliation log.
-func persistenceError(tx domain.Transaction, outcomeErr, cause error) *PersistenceError {
-	providerID := tx.ProviderTransactionID()
-	var invalid *InvalidResponseError
-	if providerID == "" && errors.As(outcomeErr, &invalid) {
-		providerID = invalid.ProviderTransactionID
-	}
-	return &PersistenceError{
-		TransactionID:         tx.ID(),
-		ProviderTransactionID: providerID,
-		OutcomeErr:            outcomeErr,
-		Err:                   cause,
-	}
 }
 
 // callProvider detaches the call from the client's cancellation: once the
@@ -170,12 +154,11 @@ func resolve(tx domain.Transaction, res ProviderResult, providerErr error) (doma
 		}
 		// The gateway promised a checked answer; a broken one may still
 		// mean the provider executed it.
-		providerErr = &InvalidResponseError{Err: err}
+		providerErr = fmt.Errorf("%w: %w", ErrProviderInvalidResponse, err)
 	} else if res.Outcome != "" {
 		// An answer and an error at once is a contradiction.
-		providerErr = &InvalidResponseError{
-			Err: fmt.Errorf("provider returned %s together with error: %s", res.Outcome, providerErr.Error()),
-		}
+		providerErr = fmt.Errorf("%w: provider returned %s together with error: %s",
+			ErrProviderInvalidResponse, res.Outcome, providerErr.Error())
 	}
 	return resolveFailure(tx, providerErr)
 }
@@ -200,7 +183,7 @@ func resolveFailure(tx domain.Transaction, providerErr error) (domain.Transactio
 	default:
 		// An error the gateway did not classify: we cannot tell where it failed.
 		resolved, err = tx.MarkUnknown(FailureCodeProviderInvalidResponse, failureMessageInvalidResponse)
-		providerErr = &InvalidResponseError{Err: providerErr}
+		providerErr = fmt.Errorf("%w: %w", ErrProviderInvalidResponse, providerErr)
 	}
 	if err != nil {
 		return domain.Transaction{}, err

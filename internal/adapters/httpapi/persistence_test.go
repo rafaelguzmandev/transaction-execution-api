@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -15,15 +16,12 @@ import (
 )
 
 // invalidApprovalGateway answers like P-02: an approval that cannot be
-// trusted but whose provider id was readable.
+// trusted, so the outcome is UNKNOWN.
 type invalidApprovalGateway struct{ calls int }
 
 func (g *invalidApprovalGateway) Execute(context.Context, application.ProviderRequest) (application.ProviderResult, error) {
 	g.calls++
-	return application.ProviderResult{}, &application.InvalidResponseError{
-		ProviderTransactionID: "txn-orphan",
-		Err:                   errors.New("balance has 3 decimals"),
-	}
+	return application.ProviderResult{}, fmt.Errorf("%w: balance has 3 decimals", application.ErrProviderInvalidResponse)
 }
 
 // downRepository fails every Save, like a database that stays down.
@@ -42,16 +40,16 @@ type fixedID string
 
 func (id fixedID) NewID() string { return string(id) }
 
-// M-03 (P-02 + S-24) through the real use case: the 500 body stays the
-// PERSISTENCE_FAILED contract, with nothing internal, while the ERROR log
-// keeps the provider id that is the only key to reconcile the movement.
-func TestLogs_S24_P02_PersistenceFailureKeepsTheProviderIDInTheLog(t *testing.T) {
+// S-24 through the real use case: the 500 body stays the PERSISTENCE_FAILED
+// contract, with nothing internal, while the ERROR log keeps our id and the
+// provider error needed to reconcile the movement.
+func TestLogs_S24_PersistenceFailureIsLoggedWithoutLeakingInternals(t *testing.T) {
 	gateway, repo := &invalidApprovalGateway{}, &downRepository{}
 	clock := fixedClock{t: challengeCreatedAt}
 	exec := application.NewExecute(gateway, repo, clock, fixedID("tx-p02"), domain.DefaultPolicy(), time.Second)
 	logs := &bytes.Buffer{}
 	s := &server{exec: nil, list: &fakeLister{}, logs: logs}
-	s.handler = New(exec, s.list, clock, slog.New(slog.NewJSONHandler(logs, nil)))
+	s.handler = WithRequestID(New(exec, s.list, clock, slog.New(slog.NewJSONHandler(logs, nil))))
 
 	rec := s.post(challengeRequest)
 
@@ -63,7 +61,7 @@ func TestLogs_S24_P02_PersistenceFailureKeepsTheProviderIDInTheLog(t *testing.T)
 		}
 	}
 	// spec §6.4: providerTransactionId only for EXECUTED; no internal details.
-	for _, leak := range []string{"txn-orphan", "providerTransactionId", "10.0.0.7", "decimals"} {
+	for _, leak := range []string{"providerTransactionId", "10.0.0.7", "decimals"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("body = %s, leaks %q", body, leak)
 		}
@@ -73,8 +71,7 @@ func TestLogs_S24_P02_PersistenceFailureKeepsTheProviderIDInTheLog(t *testing.T)
 	}
 
 	l := s.logLine(t, "transaction could not be recorded")
-	if l["level"] != "ERROR" || l["transaction_id"] != "tx-p02" || l["transaction_status"] != "UNKNOWN" ||
-		l["provider_transaction_id"] != "txn-orphan" {
+	if l["level"] != "ERROR" || l["transaction_id"] != "tx-p02" || l["transaction_status"] != "UNKNOWN" {
 		t.Errorf("persistence log = %v", l)
 	}
 	if e, _ := l["error"].(string); !strings.Contains(e, "provider invalid response") {

@@ -27,10 +27,6 @@ const (
 	// breakerHalfOpenProbes is how many requests may test a recovering
 	// provider; all of them must succeed to close the breaker.
 	breakerHalfOpenProbes = 3
-	// halfOpenRetryAfter is the Retry-After while the half-open probes are
-	// in flight: they end within one provider call, so the open timeout
-	// would overstate the wait.
-	halfOpenRetryAfter = time.Second
 )
 
 // errProviderFailure tells gobreaker that a call counts as a provider
@@ -58,7 +54,7 @@ type BreakerConfig struct {
 // Breaker is an application.ProviderGateway that wraps the Client in a
 // circuit breaker (gobreaker). While it is open, or half-open with its probes
 // in flight, it returns an *application.CircuitOpenError without calling the
-// provider (P-13): FAILED is certain because nothing was sent.
+// provider: FAILED is certain because nothing was sent.
 type Breaker struct {
 	next       exchanger
 	cb         *gobreaker.CircuitBreaker[call]
@@ -128,30 +124,27 @@ func (b *Breaker) Execute(ctx context.Context, req application.ProviderRequest) 
 		}
 		return c, nil
 	})
-	switch {
-	case errors.Is(err, gobreaker.ErrOpenState):
+	if errors.Is(err, gobreaker.ErrOpenState) || errors.Is(err, gobreaker.ErrTooManyRequests) {
 		return application.ProviderResult{}, &application.CircuitOpenError{RetryAfter: b.retryAfter}
-	case errors.Is(err, gobreaker.ErrTooManyRequests):
-		return application.ProviderResult{}, &application.CircuitOpenError{RetryAfter: halfOpenRetryAfter}
 	}
 	return out.res, out.err
 }
 
 // countsAsFailure is the "breaker" column of spec §6.3. It decides by the HTTP
-// status, not by the error: a 5xx REJECTED is a valid answer (P-06) from a
-// sick provider, while an unreadable 4xx (P-08) comes from a healthy one.
+// status, not by the error: a 5xx REJECTED is a valid answer from a sick
+// provider, while an unreadable 4xx comes from a healthy one.
 // status is that of a complete answer, or 0 when none was read.
 func countsAsFailure(status int, err error) bool {
 	switch {
 	case isClientError(status):
-		// P-05, P-07, P-08: the provider is up and deciding ("insufficient
+		// Any 4xx: the provider is up and deciding ("insufficient
 		// funds" is a healthy provider).
 		return false
 	case isSuccess(status):
-		// P-01 is a success; P-02…P-04 are invalid answers.
+		// A valid approval is a success; an invalid 2xx answer is not.
 		return err != nil
 	default:
-		// 5xx (P-06…P-08), 1xx/3xx (P-09) and no answer (P-10…P-12).
+		// 5xx, 1xx/3xx and no answer at all (timeout, reset, no connection).
 		return true
 	}
 }

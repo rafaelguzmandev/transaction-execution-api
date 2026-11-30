@@ -70,13 +70,13 @@ func ValidateAccountID(id string) *FieldError {
 	switch n := utf8.RuneCountInString(id); {
 	case n == 0:
 		msg = "accountId is required"
-	case !ValidIdentifier(id):
+	case !ValidText(id):
 		// Checked before the length: invalid UTF-8 would miscount runes.
-		msg = "accountId must be valid UTF-8 without control characters"
+		msg = "accountId must be valid UTF-8 without NUL characters"
 	case n > maxAccountIDLength:
 		msg = fmt.Sprintf("accountId must be at most %d characters", maxAccountIDLength)
 	case strings.TrimSpace(id) != id:
-		// Not trimmed silently: the id is sent as-is to the provider (A-09).
+		// Not trimmed silently: the id is sent as-is to the provider.
 		msg = "accountId must not have leading or trailing spaces"
 	default:
 		return nil

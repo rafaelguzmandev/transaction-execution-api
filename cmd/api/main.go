@@ -70,7 +70,7 @@ func shutdownSignals() (context.Context, context.CancelFunc) {
 // run wires the service and serves until ctx is cancelled; stopSignals is
 // the stop of shutdownSignals. The deferred pool.Close runs only after
 // serve returns, that is, after the graceful shutdown waited for the
-// in-flight handlers and their INSERTs (S-25).
+// in-flight handlers and their INSERTs.
 func run(ctx context.Context, stopSignals func(), getenv func(string) string, stdout io.Writer) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
@@ -169,8 +169,8 @@ func providerDeadline(cfg config) time.Duration {
 
 // newHandler registers every route. /transactions goes to the API, which
 // matches the methods itself; the probes are outside its access log so that
-// they do not flood it. Every response, probes and 404s included, still
-// carries an X-Request-Id (E-07).
+// they do not flood it. WithRequestID wraps everything, once, so every
+// response, probes and 404s included, carries an X-Request-Id.
 func newHandler(exec httpapi.Executor, list httpapi.Lister, db httpapi.Pinger, clock application.Clock, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/transactions", httpapi.New(exec, list, clock, logger))
@@ -179,7 +179,7 @@ func newHandler(exec httpapi.Executor, list httpapi.Lister, db httpapi.Pinger, c
 	return httpapi.WithRequestID(mux)
 }
 
-// newServer returns the HTTP server with the timeouts of NFR-04. Request
+// newServer returns the HTTP server with its timeouts. Request
 // contexts are not tied to the shutdown signal: Shutdown lets handlers
 // finish instead of cancelling them.
 func newServer(handler http.Handler) *http.Server {

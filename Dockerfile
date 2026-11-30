@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # ---- runtime ----------------------------------------------------------------
 # Alpine instead of scratch/distroless: compose's healthcheck runs busybox
-# wget against /readyz (plan §1), and the base already ships the CA bundle
+# wget against /readyz, and the base already ships the CA bundle
 # for an https provider. No package manager step, no Go toolchain.
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 

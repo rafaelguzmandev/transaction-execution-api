@@ -16,10 +16,6 @@ func TestNewTransaction_FR01_C01_RejectsTextPostgresCannotStore(t *testing.T) {
 		field  string
 	}{
 		{"accountId with NUL", func(p *NewTransactionParams) { p.AccountID = "acc\x00-1" }, "accountId"},
-		{"accountId with inner newline", func(p *NewTransactionParams) { p.AccountID = "acc\n1" }, "accountId"},
-		{"accountId with inner tab", func(p *NewTransactionParams) { p.AccountID = "acc\t1" }, "accountId"},
-		{"accountId with DEL", func(p *NewTransactionParams) { p.AccountID = "acc\x7f1" }, "accountId"},
-		{"accountId with C1 control", func(p *NewTransactionParams) { p.AccountID = "acc\u00851" }, "accountId"},
 		{"accountId invalid UTF-8", func(p *NewTransactionParams) { p.AccountID = "acc\xff1" }, "accountId"},
 		{"description with NUL", func(p *NewTransactionParams) { p.Description = ptr("hola\x00mundo") }, "description"},
 		{"description invalid UTF-8", func(p *NewTransactionParams) { p.Description = ptr("hola\xffmundo") }, "description"},
@@ -41,9 +37,11 @@ func TestNewTransaction_FR01_C01_RejectsTextPostgresCannotStore(t *testing.T) {
 	}
 }
 
-// Line breaks and tabs are storable and allowed in a free-text description.
-func TestNewTransaction_FR01_C01_AcceptsDescriptionWithLineBreaks(t *testing.T) {
+// Other control characters are storable, so the only text rule is what
+// PostgreSQL accepts: they are allowed in accountId and description alike.
+func TestNewTransaction_FR01_C01_AcceptsStorableControlCharacters(t *testing.T) {
 	p := validParams()
+	p.AccountID = "acc\n\t\x7f\u00851"
 	p.Description = ptr("línea 1\nlínea 2\r\n\tcon tab 🙂")
 	if _, err := NewTransaction(p); err != nil {
 		t.Fatalf("NewTransaction() error = %v, want nil", err)
@@ -76,8 +74,8 @@ func TestTransaction_FR08_C01_RejectsOutcomeTextPostgresCannotStore(t *testing.T
 	}
 }
 
-func TestValidateAccountID_FR10_C01_RejectsControlAndInvalidUTF8(t *testing.T) {
-	for _, in := range []string{"acc\x00", "a\nb", "a\x1fb", "a\u0085b", "acc\xff"} {
+func TestValidateAccountID_FR10_C01_RejectsNULAndInvalidUTF8(t *testing.T) {
+	for _, in := range []string{"acc\x00", "acc\xff"} {
 		if fe := ValidateAccountID(in); fe == nil || fe.Field != "accountId" || fe.Code != CodeInvalidRequest {
 			t.Errorf("ValidateAccountID(%q) = %+v, want INVALID_REQUEST on accountId", in, fe)
 		}

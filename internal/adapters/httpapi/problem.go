@@ -46,12 +46,10 @@ type fieldError struct {
 // internalProblemBody is the generic 500: no detail, nothing internal.
 var internalProblemBody = []byte(`{"type":"/problems/internal-error","title":"Internal error","status":500}`)
 
-// Detail texts of PERSISTENCE_FAILED, by the status that was not saved (spec §6.4).
-const (
-	persistenceDetailExecuted = "The provider confirmed the execution, but the transaction could not be recorded locally. Do not retry it; it will be reconciled using transactionId and providerTransactionId."
-	persistenceDetailUnknown  = "The transaction could not be recorded locally and the provider may have executed it. Do not retry it automatically; it requires reconciliation using transactionId."
-	persistenceDetailNotMoved = "The provider did not execute the transaction, but its result could not be recorded locally."
-)
+// persistenceDetail is the detail of PERSISTENCE_FAILED (spec §6.4). It is
+// the same for every status on purpose: "do not retry automatically" is safe
+// for all of them, and transactionStatus tells the client which one it was.
+const persistenceDetail = "The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId."
 
 // problemFor is the only place where errors become HTTP statuses. tx is the
 // transaction the use case returned with err (zero if none).
@@ -88,7 +86,7 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 			Code:   application.FailureCodeProviderUnavailable, TransactionID: tx.ID(),
 			Transaction: persistedTransaction(tx),
 		}
-		// P-13: only an open breaker knows when it is worth trying again.
+		// Only an open breaker knows when it is worth trying again.
 		var open *application.CircuitOpenError
 		if errors.As(err, &open) {
 			p.retryAfter = open.RetryAfter
@@ -135,19 +133,13 @@ func validationProblem(verr *domain.ValidationError) problem {
 }
 
 func persistenceProblem(tx domain.Transaction) problem {
-	p := problem{
+	// ProviderTransactionID is empty, and omitted, unless EXECUTED.
+	return problem{
 		Type: "/problems/persistence-failed", Title: "Transaction could not be recorded", Status: http.StatusInternalServerError,
-		Detail: persistenceDetailNotMoved, Code: "PERSISTENCE_FAILED",
+		Detail: persistenceDetail, Code: "PERSISTENCE_FAILED",
 		TransactionID: tx.ID(), TransactionStatus: string(tx.Status()),
+		ProviderTransactionID: tx.ProviderTransactionID(),
 	}
-	switch tx.Status() {
-	case domain.StatusExecuted:
-		p.Detail = persistenceDetailExecuted
-		p.ProviderTransactionID = tx.ProviderTransactionID()
-	case domain.StatusUnknown:
-		p.Detail = persistenceDetailUnknown
-	}
-	return p
 }
 
 // writeError writes err as problem+json. Errors without a known mapping are
@@ -187,18 +179,12 @@ func (h *handler) logOutcome(ctx context.Context, tx domain.Transaction, err err
 	logger := h.loggerFor(ctx)
 
 	if errors.Is(err, application.ErrPersistence) {
-		// spec §6.4: everything needed to reconcile by hand. The use case
-		// already resolved the provider id, even when only an invalid
-		// response carried it (P-02).
-		var providerID string
-		if perr, ok := errors.AsType[*application.PersistenceError](err); ok {
-			providerID = perr.ProviderTransactionID
-		}
+		// spec §6.4: everything needed to reconcile by hand.
 		logger.Error("transaction could not be recorded",
 			"transaction_id", tx.ID(),
 			"account_id", tx.AccountID(),
 			"transaction_status", string(tx.Status()),
-			"provider_transaction_id", providerID,
+			"provider_transaction_id", tx.ProviderTransactionID(),
 			"error", err)
 		return
 	}
@@ -211,13 +197,6 @@ func (h *handler) logOutcome(ctx context.Context, tx domain.Transaction, err err
 	if err != nil {
 		level = slog.LevelWarn
 		attrs = append(attrs, "error", err)
-		// spec §6.3 (P-02): an approval we could not accept but whose
-		// provider id was readable is logged at ERROR for reconciliation.
-		var invalid *application.InvalidResponseError
-		if errors.As(err, &invalid) && invalid.ProviderTransactionID != "" {
-			level = slog.LevelError
-			attrs = append(attrs, "provider_transaction_id", invalid.ProviderTransactionID)
-		}
 	}
 	logger.Log(ctx, level, "transaction processed", attrs...)
 }

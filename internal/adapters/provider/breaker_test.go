@@ -37,7 +37,7 @@ var (
 )
 
 func invalidAnswer(status int) answer {
-	return answer{status: status, err: &application.InvalidResponseError{Err: errors.New("bad body")}}
+	return answer{status: status, err: invalidResponse(errors.New("bad body"))}
 }
 
 // fakeExchanger stands in for the Client: it returns the current answer and
@@ -312,8 +312,7 @@ func TestBreaker_NFR02_FailedProbeReopens(t *testing.T) {
 }
 
 // P-13 "half-open sin cupo": only 3 probes may be in flight; a 4th request
-// fails fast like an open breaker, but with a short Retry-After: the probes
-// end within one provider call, not after a whole open timeout.
+// fails fast exactly like an open breaker, with the same Retry-After.
 func TestBreaker_S06_P13_HalfOpenWithoutQuotaFailsFast(t *testing.T) {
 	b, fake, _ := newTestBreaker(t, shortOpenTimeout)
 	openThenHalfOpen(t, b, fake)
@@ -340,7 +339,7 @@ func TestBreaker_S06_P13_HalfOpenWithoutQuotaFailsFast(t *testing.T) {
 
 	res, err := b.Execute(t.Context(), testRequest)
 
-	assertCircuitOpen(t, res, err, halfOpenRetryAfter)
+	assertCircuitOpen(t, res, err, shortOpenTimeout)
 	if fake.callCount() != calls {
 		t.Error("a request beyond the half-open quota reached the provider")
 	}

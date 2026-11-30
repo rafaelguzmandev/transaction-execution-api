@@ -190,7 +190,7 @@ func TestExecute_S04_S05_S06_S07_FR11_ProviderErrorsArePersistedAndReturned(t *t
 			domain.StatusFailed, FailureCodeProviderUnavailable, ErrProviderUnavailable},
 		{"S06 breaker open is FAILED", fmt.Errorf("circuit breaker is open: %w", ErrProviderUnavailable),
 			domain.StatusFailed, FailureCodeProviderUnavailable, ErrProviderUnavailable},
-		{"S07 unreadable body is UNKNOWN", &InvalidResponseError{Err: errors.New("invalid character")},
+		{"S07 unreadable body is UNKNOWN", fmt.Errorf("%w: invalid character", ErrProviderInvalidResponse),
 			domain.StatusUnknown, FailureCodeProviderInvalidResponse, ErrProviderInvalidResponse},
 		// When in doubt, UNKNOWN: an error the gateway did not classify, or
 		// one that claims to be both "never sent" and "maybe executed".
@@ -229,22 +229,6 @@ func TestExecute_S04_S05_S06_S07_FR11_ProviderErrorsArePersistedAndReturned(t *t
 			h.assertCalls(t, 1, 1)
 			h.assertPersisted(t, tx)
 		})
-	}
-}
-
-// P-02: the provider id read from an untrustworthy approval must survive the
-// wrapping, so the handler can log it for reconciliation.
-func TestExecute_FR11_InvalidResponseKeepsProviderIDForLogs(t *testing.T) {
-	h := newHarness(t, ProviderResult{}, &InvalidResponseError{ProviderTransactionID: "txn-555"})
-
-	tx, err := h.uc.Execute(context.Background(), validCommand(t))
-
-	var ire *InvalidResponseError
-	if !errors.As(err, &ire) || ire.ProviderTransactionID != "txn-555" {
-		t.Fatalf("Execute() error = %v, want *InvalidResponseError with ProviderTransactionID txn-555", err)
-	}
-	if tx.Status() != domain.StatusUnknown || tx.ProviderTransactionID() != "" {
-		t.Fatalf("tx = %q/%q, want UNKNOWN without provider id (never EXECUTED)", tx.Status(), tx.ProviderTransactionID())
 	}
 }
 
@@ -432,7 +416,7 @@ func TestExecute_S24_NFR02_PersistenceFailurePrevailsOverProviderError(t *testin
 		wantStatus domain.Status
 	}{
 		{"S24 timeout", ProviderResult{}, ErrProviderTimeout, domain.StatusUnknown},
-		{"invalid response", ProviderResult{}, &InvalidResponseError{}, domain.StatusUnknown},
+		{"invalid response", ProviderResult{}, ErrProviderInvalidResponse, domain.StatusUnknown},
 		{"unavailable", ProviderResult{}, ErrProviderUnavailable, domain.StatusFailed},
 		{"rejected", rejected("INSUFFICIENT_FUNDS", ""), nil, domain.StatusRejected},
 	}
@@ -459,11 +443,11 @@ func TestExecute_S24_NFR02_PersistenceFailurePrevailsOverProviderError(t *testin
 	}
 }
 
-// M-03 (P-02 + S-24): when the save also fails, ErrPersistence still
-// prevails, but the provider id read from the invalid approval, and the
-// provider error itself, survive for the reconciliation log.
-func TestExecute_S24_P02_PersistenceFailureKeepsTheProviderIDForReconciliation(t *testing.T) {
-	h := newHarness(t, ProviderResult{}, &InvalidResponseError{ProviderTransactionID: "txn-555", Err: errors.New("balance has 3 decimals")})
+// S-24: when the save also fails, ErrPersistence prevails, but the provider
+// error itself survives in OutcomeErr for the reconciliation log.
+func TestExecute_S24_PersistenceFailureKeepsTheProviderErrorForTheLog(t *testing.T) {
+	providerErr := fmt.Errorf("%w: balance has 3 decimals", ErrProviderInvalidResponse)
+	h := newHarness(t, ProviderResult{}, providerErr)
 	h.repo.FailTimes, h.repo.FailErr = 100, errDBDown
 
 	tx, err := h.uc.Execute(context.Background(), validCommand(t))
@@ -478,29 +462,28 @@ func TestExecute_S24_P02_PersistenceFailureKeepsTheProviderIDForReconciliation(t
 	if errors.Is(err, ErrProviderInvalidResponse) {
 		t.Errorf("Execute() error matches ErrProviderInvalidResponse; ErrPersistence must prevail")
 	}
-	if perr.TransactionID != testTxID || perr.ProviderTransactionID != "txn-555" {
-		t.Errorf("PersistenceError ids = %q/%q, want %s/txn-555", perr.TransactionID, perr.ProviderTransactionID, testTxID)
+	if perr.TransactionID != testTxID || !errors.Is(perr.OutcomeErr, ErrProviderInvalidResponse) {
+		t.Errorf("PersistenceError = %+v, want id %s and the provider error", perr, testTxID)
 	}
-	var ire *InvalidResponseError
-	if !errors.As(perr.OutcomeErr, &ire) || ire.ProviderTransactionID != "txn-555" {
-		t.Errorf("OutcomeErr = %v, want the original *InvalidResponseError", perr.OutcomeErr)
-	}
-	if tx.Status() != domain.StatusUnknown || tx.ProviderTransactionID() != "" {
-		t.Errorf("tx = %q/%q, want UNKNOWN without provider id", tx.Status(), tx.ProviderTransactionID())
+	if tx.Status() != domain.StatusUnknown {
+		t.Errorf("Status() = %q, want UNKNOWN", tx.Status())
 	}
 }
 
-// After an approval the provider id comes from the transaction itself, and
+// After an approval the provider id travels in the returned transaction, and
 // there is no provider error to keep.
-func TestExecute_S13_PersistenceErrorCarriesTheExecutedProviderID(t *testing.T) {
+func TestExecute_S13_PersistenceErrorReturnsTheExecutedTransaction(t *testing.T) {
 	h := newHarness(t, approved(), nil)
 	h.repo.FailTimes, h.repo.FailErr = 100, errDBDown
 
-	_, err := h.uc.Execute(context.Background(), validCommand(t))
+	tx, err := h.uc.Execute(context.Background(), validCommand(t))
 
 	var perr *PersistenceError
-	if !errors.As(err, &perr) || perr.ProviderTransactionID != "txn-789" || perr.OutcomeErr != nil {
-		t.Fatalf("Execute() error = %#v, want *PersistenceError with txn-789 and no OutcomeErr", err)
+	if !errors.As(err, &perr) || perr.OutcomeErr != nil {
+		t.Fatalf("Execute() error = %#v, want *PersistenceError without OutcomeErr", err)
+	}
+	if tx.ProviderTransactionID() != "txn-789" {
+		t.Errorf("ProviderTransactionID() = %q, want txn-789", tx.ProviderTransactionID())
 	}
 }
 

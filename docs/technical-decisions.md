@@ -27,7 +27,7 @@ El código de producción solo cita identificadores publicados en [`spec.md`](sp
 - Se serializa siempre con 2 decimales (`1500.00`, `5500.00`), igual que el ejemplo del reto.
 - En PostgreSQL es `BIGINT` (`amount_cents`, `balance_after_cents`).
 
-El `balance` del proveedor se lee con la misma exactitud pero acepta exponente (`1.0E7`): en lo que recibimos de otro sistema somos tolerantes con la notación, nunca con el valor (debe ser exacto en centavos).
+El `balance` del proveedor se lee con el mismo parser. Si no cumple (exponente, más de 2 decimales, fuera de rango), la aprobación no se puede registrar con exactitud y la transacción queda `UNKNOWN`.
 
 Cero y negativos son `Money` válidos: rechazarlos es una **regla de negocio** (422), no de formato (400). Así cada capa decide una sola cosa.
 
@@ -131,7 +131,7 @@ Regla general: **ante contradicción o duda, `UNKNOWN`**. Nunca se asume que no 
 - Queda abierto 30 s y luego deja pasar 3 peticiones de prueba.
 - Envuelve la llamada completa, incluido el reintento de conexión: cada transacción cuenta como un éxito o un fallo.
 - Cuentan como fallo los errores de red, timeouts, 5xx y respuestas inválidas. **Los 4xx no**: un "fondos insuficientes" viene de un proveedor sano.
-- Abierto, responde 503 `FAILED` con `Retry-After` **sin llamar al proveedor**. Es un `FAILED` legítimo, porque la petición no salió. En half-open sin cupo, `Retry-After` es 1 s: las pruebas en curso terminan en lo que dura una llamada.
+- Abierto, responde 503 `FAILED` con `Retry-After` **sin llamar al proveedor**. Es un `FAILED` legítimo, porque la petición no salió. En half-open sin cupo responde igual.
 
 **Por qué.** `status` tiene que bastar para decidir qué hacer. Con un solo estado de fallo, cada cliente tendría que leer `failureCode` para saber si puede reintentar, y `FAILED` dejaría de ser confiable.
 
@@ -170,9 +170,9 @@ Regla general: **ante contradicción o duda, `UNKNOWN`**. Nunca se asume que no 
 1. El `id` (UUIDv7) se genera **antes** de llamar al proveedor.
 2. El `INSERT` se reintenta hasta 2 veces (esperas de 100 ms y 400 ms) con la misma clave y `ON CONFLICT (id) DO NOTHING`, así que reintentar no duplica. Todo dentro de un plazo propio de 5 s.
 3. La llamada al proveedor y el `INSERT` usan `context.WithoutCancel` con plazo propio: si el cliente se desconecta, el registro igual se intenta guardar.
-4. Si aun así falla, se responde **500 `PERSISTENCE_FAILED`** con `transactionId`, el estado que no se pudo guardar y, si el proveedor aprobó, su `providerTransactionId`. El `detail` dice si la ejecución fue confirmada o es incierta, y que no se debe repetir. Además se loguea en `ERROR` con todo lo necesario para conciliar.
+4. Si aun así falla, se responde **500 `PERSISTENCE_FAILED`** con `transactionId`, el estado que no se pudo guardar y, si el proveedor aprobó, su `providerTransactionId`. El `detail` dice que no se debe repetir automáticamente; `transactionStatus` dice si la ejecución fue confirmada o es incierta. Además se loguea en `ERROR` con todo lo necesario para conciliar.
 
-Antes de llamar al proveedor también se valida que todo el texto se pueda guardar (UTF-8 válido, sin NUL ni caracteres de control en `accountId`). Si no, PostgreSQL rechazaría el `INSERT` *después* de mover el dinero.
+Antes de llamar al proveedor también se valida que todo el texto se pueda guardar (UTF-8 válido y sin NUL). Si no, PostgreSQL rechazaría el `INSERT` *después* de mover el dinero.
 
 **Ventajas.** Consultas típicas de menos de 1 ms con 1 M de filas (ver la evidencia en el [README](../README.md#10-escalabilidad-y-rendimiento)), escrituras idempotentes y un fallo de persistencia que el cliente puede entender.
 

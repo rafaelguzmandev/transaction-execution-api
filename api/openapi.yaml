@@ -11,8 +11,8 @@ info:
     - `DEBIT` no puede exceder **10,000.00** por operación. `CREDIT` no tiene límite.
     - Solo se acepta la moneda **MXN**.
 
-    **Correlación:** todas las respuestas llevan la cabecera `X-Request-Id`. Si el cliente envía una
-    válida (1–128 caracteres `[A-Za-z0-9._-]`) se reutiliza; si no, se genera una. Extensión.
+    **Correlación:** todas las respuestas llevan la cabecera `X-Request-Id`, generada por el servicio
+    (una cabecera entrante se ignora). Extensión.
 
     **Estados** (ver `docs/spec.md` §6):
     - `EXECUTED`: el proveedor confirmó la aprobación.
@@ -39,8 +39,6 @@ paths:
 
         Un rechazo del proveedor (`REJECTED`) **no es un error del servicio**: la transacción
         se crea y se responde **201** con `status=REJECTED`.
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: true
         content:
@@ -129,9 +127,8 @@ paths:
         Una página más profunda responde 400. Cada consulta tiene un timeout de 2 s; si lo supera, responde 503.
 
         **Parámetros desconocidos:** se ignoran. Los nombres distinguen mayúsculas, así que
-        `account_id` o `accountid` no filtran. Un parámetro conocido repetido responde 400.
+        `account_id` o `accountid` no filtran. Si un parámetro se repite, se usa su primer valor.
       parameters:
-        - $ref: '#/components/parameters/RequestId'
         - name: accountId
           in: query
           schema: { $ref: '#/components/schemas/AccountId' }
@@ -201,23 +198,9 @@ paths:
               $ref: '#/components/headers/RequestId'
 
 components:
-  parameters:
-    RequestId:
-      name: X-Request-Id
-      in: header
-      required: false
-      description: |
-        Identificador de correlación opcional. Si es válido se devuelve igual en la respuesta y aparece
-        como `request_id` en los logs; si no lo es (o falta), el servicio genera uno.
-      schema:
-        type: string
-        minLength: 1
-        maxLength: 128
-        pattern: '^[A-Za-z0-9._-]+$'
-
   headers:
     RequestId:
-      description: Identificador de correlación del request (el del cliente si era válido, o uno generado).
+      description: Identificador de correlación del request (siempre generado por el servicio).
       schema:
         type: string
         examples: [GXGGNX6FV7N4IQ2H3MKOBK4J3K]
@@ -228,7 +211,7 @@ components:
       minLength: 1
       maxLength: 64
       pattern: '^[^\s\p{Cc}]([^\p{Cc}]*[^\s\p{Cc}])?$'
-      description: 1–64 caracteres, sin espacios al inicio ni al final (no se recorta) y sin caracteres de control (C0, DEL, C1).
+      description: 1–64 caracteres, sin espacios al inicio ni al final (no se recorta) y sin NUL.
       examples: [acc-123456]
 
     TransactionType:
@@ -383,8 +366,8 @@ components:
   responses:
     BadRequest:
       description: |
-        Request con formato inválido: JSON malformado, UTF-8 inválido, campo faltante, desconocido o repetido,
-        tipo o valor inválido, body de más de 1 MiB, o parámetros de consulta inválidos o repetidos. No se guarda nada.
+        Request con formato inválido: JSON malformado, UTF-8 inválido, campo faltante o desconocido,
+        tipo o valor inválido, body de más de 1 MiB, o parámetros de consulta inválidos. No se guarda nada.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -444,7 +427,7 @@ components:
                 type: /problems/persistence-failed
                 title: Transaction could not be recorded
                 status: 500
-                detail: The provider confirmed the execution, but the transaction could not be recorded locally. Do not retry it; it will be reconciled using transactionId and providerTransactionId.
+                detail: The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId.
                 code: PERSISTENCE_FAILED
                 transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b95
                 transactionStatus: EXECUTED
@@ -455,7 +438,7 @@ components:
                 type: /problems/persistence-failed
                 title: Transaction could not be recorded
                 status: 500
-                detail: The transaction could not be recorded locally and the provider may have executed it. Do not retry it automatically; it requires reconciliation using transactionId.
+                detail: The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId.
                 code: PERSISTENCE_FAILED
                 transactionId: 0195f3a2-7c1e-7b52-9d3a-1f2e4c6a8b96
                 transactionStatus: UNKNOWN
@@ -504,7 +487,7 @@ components:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
         Retry-After:
-          description: Segundos sugeridos antes de reintentar (solo con el circuit breaker abierto, 30 s; en half-open sin cupo, 1 s).
+          description: Segundos sugeridos antes de reintentar (30 s; solo con el circuit breaker abierto o half-open sin cupo).
           schema:
             type: integer
       content:

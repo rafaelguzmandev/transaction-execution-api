@@ -28,7 +28,7 @@ Donde el enunciado no es explícito:
 | A-08 | Un monto con más de 2 decimales es un 400, aunque los sobrantes sean ceros (`10.000`). | No es representable como MXN; regla simple. |
 | A-09 | Un `accountId` con espacios al inicio o al final es un 400; no se recorta. | No alterar en silencio el identificador que se envía al proveedor. |
 | A-10 | El proveedor solo **confirma** un resultado cuando el HTTP y el cuerpo concuerdan: 2xx con `APPROVED`, o 4xx/5xx con `REJECTED`. Cualquier otra combinación es **incierta**. | Ante contradicción nunca se asume que no hubo ejecución. |
-| A-11 | Todo lo que se guarda debe poder guardarse en PostgreSQL: el body debe ser UTF-8 válido, `accountId` no admite caracteres de control y `description` no admite NUL. Es un 400 y se detecta **antes** de llamar al proveedor. | Si fallara en el `INSERT`, el proveedor ya habría movido el dinero sin registro local. |
+| A-11 | Todo lo que se guarda debe poder guardarse en PostgreSQL: el body debe ser UTF-8 válido y ni `accountId` ni `description` admiten NUL. Es un 400 y se detecta **antes** de llamar al proveedor. | Si fallara en el `INSERT`, el proveedor ya habría movido el dinero sin registro local. |
 
 Las longitudes se cuentan en caracteres Unicode, no en bytes.
 
@@ -80,7 +80,7 @@ Los límites son campos configurables de `Policy`, no `CHECK` de la base de dato
 
 | Campo | Regla |
 |---|---|
-| `accountId` | Requerido. String de 1–64 caracteres, sin espacios al inicio ni al final (A-09) y sin caracteres de control (A-11). |
+| `accountId` | Requerido. String de 1–64 caracteres, sin espacios al inicio ni al final (A-09) y sin NUL (A-11). |
 | `type` | Requerido. Exactamente `CREDIT` o `DEBIT`. |
 | `amount` | Requerido. Número JSON (no string ni `null`), sin exponente, ≤ 2 decimales (A-08) y representable en centavos `int64`. |
 | `currency` | Requerido. String no vacío. |
@@ -121,7 +121,7 @@ Los límites son campos configurables de `Policy`, no `CHECK` de la base de dato
 
 - Orden: `createdAt DESC, id DESC`.
 - Respuesta: `{ "data": [Transaction], "page": 1, "limit": 20, "hasNext": true }`. No se calcula el total: `hasNext` sale de pedir `limit + 1` filas.
-- Un parámetro conocido inválido o repetido es un 400 (nunca un 500). Los parámetros desconocidos se ignoran, y los nombres distinguen mayúsculas: `?account_id=` no filtra.
+- Un parámetro conocido inválido es un 400 (nunca un 500); si se repite, se usa su primer valor. Los parámetros desconocidos se ignoran, y los nombres distinguen mayúsculas: `?account_id=` no filtra.
 
 **Profundidad y tiempo acotados (extensión E-08).** `OFFSET` lee y descarta cada fila que salta, y la consulta ocupa una conexión del pool que también necesita el `INSERT` de un `POST` ya ejecutado (§6.4). Por eso:
 
@@ -157,8 +157,8 @@ La lectura es **tolerante**: se ignoran campos desconocidos, no se exige `Conten
 
 ### 6.2 Cuerpo válido
 
-- **Aprobación válida:** `status == "APPROVED"`, `transactionId` string no vacío y sin caracteres de control, y `balance` número JSON exacto en centavos y representable en `int64` (puede ser negativo). A diferencia de `amount`, se acepta exponente (`1.0E7`, con `|exp| ≤ 30`): un proveedor que serializa `double` lo produce, y rechazar una aprobación confirmada por su notación la dejaría en `UNKNOWN`. `executedAt` se guarda si viene en RFC 3339; si falta o es inválido, se guarda `null` y se loguea `WARN`, sin cambiar el resultado.
-- **Rechazo válido:** `status == "REJECTED"` y `code` string no vacío y sin caracteres de control. `message` es opcional; si trae NUL se descarta con `WARN` y el rechazo sigue siendo `REJECTED`.
+- **Aprobación válida:** `status == "APPROVED"`, `transactionId` string no vacío y sin NUL, y `balance` número JSON exacto en centavos y representable en `int64` (puede ser negativo). Sigue la misma gramática que `amount` (sin exponente, ≤ 2 decimales): un `balance` que no cumple es una respuesta inválida (P-02). `executedAt` se guarda si viene en RFC 3339; si falta o es inválido, se guarda `null` y se loguea `WARN`, sin cambiar el resultado.
+- **Rechazo válido:** `status == "REJECTED"` y `code` string no vacío y sin NUL. `message` es opcional; si trae NUL se descarta con `WARN` y el rechazo sigue siendo `REJECTED`.
 - **Cuerpo inválido:** cualquier otra cosa. JSON malformado o vacío, más de 64 KiB, UTF-8 inválido, tipos incorrectos o `status` desconocido.
 
 Así, todo texto que llega a la fila se puede guardar en PostgreSQL. El dominio lo vuelve a comprobar como defensa en profundidad.
@@ -168,7 +168,7 @@ Así, todo texto que llega a la fila se puede guardar en PostgreSQL. El dominio 
 | # | Situación | Estado | `failureCode` | HTTP al cliente | ¿Fallo para el breaker? |
 |---|---|---|---|---|---|
 | P-01 | 2xx + aprobación válida | `EXECUTED` | — | 201 | No |
-| P-02 | 2xx + `APPROVED` incompleto o inválido (sin `transactionId`, con caracteres de control, `balance` inválido) | `UNKNOWN` | `PROVIDER_INVALID_RESPONSE` | 502 | Sí |
+| P-02 | 2xx + `APPROVED` incompleto o inválido (sin `transactionId`, con NUL, `balance` inválido) | `UNKNOWN` | `PROVIDER_INVALID_RESPONSE` | 502 | Sí |
 | P-03 | 2xx + `REJECTED` (contradicción) | `UNKNOWN` | `PROVIDER_INVALID_RESPONSE` | 502 | Sí |
 | P-04 | 2xx + cuerpo inválido o `status` desconocido | `UNKNOWN` | `PROVIDER_INVALID_RESPONSE` | 502 | Sí |
 | P-05 | 4xx + rechazo válido | `REJECTED` | `code` del proveedor | 201 | No |
@@ -179,7 +179,7 @@ Así, todo texto que llega a la fila se puede guardar en PostgreSQL. El dominio 
 | P-10 | Timeout con la conexión ya establecida | `UNKNOWN` | `PROVIDER_TIMEOUT` | 504 | Sí |
 | P-11 | Corte de conexión tras establecerla (reset, EOF) | `UNKNOWN` | `PROVIDER_INVALID_RESPONSE` | 502 | Sí |
 | P-12 | No se pudo conectar (rechazada, DNS, timeout al conectar) tras el reintento | `FAILED` | `PROVIDER_UNAVAILABLE` | 503 | Sí |
-| P-13 | Circuit breaker abierto, o half-open sin cupo (no se llama) | `FAILED` | `PROVIDER_UNAVAILABLE` | 503 + `Retry-After` (30 s abierto; 1 s en half-open sin cupo) | — |
+| P-13 | Circuit breaker abierto, o half-open sin cupo (no se llama) | `FAILED` | `PROVIDER_UNAVAILABLE` | 503 + `Retry-After` (30 s) | — |
 
 **Orden de clasificación de errores de red:**
 
@@ -193,21 +193,14 @@ El orden importa: un timeout *al conectar* es "seguro que no salió" (`FAILED`),
 
 - **Por qué un 5xx con `REJECTED` es definitivo (P-06):** el reto define la respuesta fallida como `REJECTED` en 4xx–5xx, así que un cuerpo que cumple el contrato es una confirmación explícita. Tampoco se reintenta. Un 5xx **sin** cuerpo válido sí es incierto (P-08).
 - **Breaker:** envuelve la llamada completa, incluido el reintento de conexión, así que cada transacción cuenta como un solo éxito o fallo.
-- **Logs:** en P-02, si se pudo leer un `transactionId` del proveedor, se loguea en `ERROR` junto al `transaction_id` para conciliar.
 
 ### 6.4 Falla la persistencia tras determinar el estado
 
 Si el `INSERT` falla (incluidos sus reintentos), se responde **500** con `code: PERSISTENCE_FAILED`. Este error **prevalece** sobre 502/503/504. El cuerpo incluye `transactionId`, `transactionStatus` (el estado determinado y no guardado) y `providerTransactionId` (solo si era `EXECUTED`).
 
-El `detail` depende del estado:
+El `detail` es el mismo para todos los estados: `The transaction could not be recorded locally. Do not retry it automatically; it requires reconciliation using transactionId.` "No reintentar automáticamente" es seguro en los cuatro casos, y `transactionStatus` dice cuál fue.
 
-| `transactionStatus` | `detail` |
-|---|---|
-| `EXECUTED` | `The provider confirmed the execution, but the transaction could not be recorded locally. Do not retry it; it will be reconciled using transactionId and providerTransactionId.` |
-| `UNKNOWN` | `The transaction could not be recorded locally and the provider may have executed it. Do not retry it automatically; it requires reconciliation using transactionId.` |
-| `REJECTED` / `FAILED` | `The provider did not execute the transaction, but its result could not be recorded locally.` |
-
-Siempre se loguea en `ERROR` con `transaction_id`, `account_id`, `transaction_status` y `provider_transaction_id`. Este último se loguea aunque el estado sea `UNKNOWN` (P-02), si el proveedor devolvió uno.
+Siempre se loguea en `ERROR` con `transaction_id`, `account_id`, `transaction_status` y `provider_transaction_id`. Este último solo tiene valor en `EXECUTED`.
 
 ## 7. Escenarios de aceptación
 
@@ -226,7 +219,7 @@ Cada escenario tiene al menos un test o subtest con su ID en el nombre (por ejem
 | S-09 | Frontera del límite DEBIT | DEBIT 10,000.00 → 201; 10,000.01 → 422; CREDIT 10,000,000.00 → 201 | No (si 422) | No (si 422) | FR-04 |
 | S-10 | Moneda no soportada (`USD`, `mxn`, `EUR`) | 422 `UNSUPPORTED_CURRENCY` | No | No | FR-05 |
 | S-11 | Varias violaciones (0.50 + `USD`) | 422 con **2** errores | No | No | FR-06 |
-| S-12 | Request inválido (JSON roto, campo faltante, `type=TRANSFER`, amount string, `10.000`, espacios o control en `accountId`, NUL en `description`, UTF-8 inválido) | 400 `INVALID_REQUEST` con `field` | No | No | FR-01 |
+| S-12 | Request inválido (JSON roto, campo faltante, `type=TRANSFER`, amount string, `10.000`, espacios o NUL en `accountId`, NUL en `description`, UTF-8 inválido) | 400 `INVALID_REQUEST` con `field` | No | No | FR-01 |
 | S-13 | Falla el `INSERT` tras `APPROVED` | Reintentos con el mismo `id`; luego 500 `PERSISTENCE_FAILED` con `transactionStatus=EXECUTED` y `providerTransactionId` | Sí | No | §6.4 |
 | S-14 | Filtros combinados (`accountId`, `status` incluido `UNKNOWN`, `type`) | Solo coincidencias, ordenadas | — | — | FR-10 |
 | S-15 | Paginación (25 filas, `limit=10`) | Página 1: 10 + `hasNext=true`; página 3: 5 + `hasNext=false`; sin solapes | — | — | FR-10 |
@@ -283,5 +276,5 @@ Todas las respuestas, incluidas las de error y las sondas, llevan la cabecera `X
 | E-04 | `GET /healthz` (liveness) y `GET /readyz` (readiness, consulta la base). | Operación en Kubernetes. |
 | E-05 | Respuesta paginada `{data, page, limit, hasNext}`. | Paginar sin `COUNT(*)`. |
 | E-06 | Timeouts, clasificación de errores, reintento seguro y circuit breaker. | "Plus" explícito del reto. |
-| E-07 | Cabecera `X-Request-Id` en todas las respuestas: se reutiliza la del cliente si es segura (1–128 caracteres `[A-Za-z0-9._-]`) o se genera una. | Correlacionar un request con sus logs. |
+| E-07 | Cabecera `X-Request-Id` en todas las respuestas: siempre la genera el servicio (una cabecera entrante se ignora). | Correlacionar un request con sus logs. |
 | E-08 | `page × limit ≤ 10 000` y timeout de 2 s por consulta de `GET /transactions` (503 `QUERY_TIMEOUT`). | Que los listados profundos no ocupen el pool que necesita el `INSERT` de un `POST` ya ejecutado. |

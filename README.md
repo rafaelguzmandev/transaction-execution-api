@@ -114,7 +114,7 @@ flowchart TD
 | **Error de conexión** | No se pudo conectar. Como la petición seguro no salió, se reintenta **una vez**. Si sigue fallando, no se movió dinero y reintentar es seguro. | `FAILED` | 503 |
 | **Timeout** | La conexión se abrió, pero el proveedor no respondió en 3 s. Pudo haber ejecutado: **no se reintenta**. | `UNKNOWN` | 504 |
 | **Respuesta inválida** | JSON roto, HTML, una redirección, un corte después de enviar, o una contradicción como un 200 con `REJECTED`. No se sabe qué pasó: no se reintenta. | `UNKNOWN` | 502 |
-| **Error de persistencia** | El `INSERT` falla también tras 2 reintentos con la misma clave. El cuerpo dice qué estado no se pudo guardar y si la ejecución fue confirmada o es incierta. Se loguea en `ERROR` para conciliar. | Ninguno | 500 `PERSISTENCE_FAILED` |
+| **Error de persistencia** | El `INSERT` falla también tras 2 reintentos con la misma clave. El cuerpo dice qué estado no se pudo guardar (`transactionStatus`) y que no se debe reintentar automáticamente. Se loguea en `ERROR` para conciliar. | Ninguno | 500 `PERSISTENCE_FAILED` |
 
 La interpretación exacta de cada respuesta posible del proveedor (13 casos, P-01…P-13) está en la [spec §6.3](docs/spec.md#63-matriz-completa).
 
@@ -441,11 +441,11 @@ go test ./... -run S06 -v    # circuit breaker abierto
 | Paquete | Cobertura |
 |---|---|
 | `internal/domain` | 100.0 % |
-| `internal/application` | 94.3 % |
-| `internal/adapters/provider` | 96.5 % |
+| `internal/application` | 93.7 % |
+| `internal/adapters/provider` | 96.9 % |
 | `internal/adapters/httpapi` | 96.1 % |
 | `cmd/api` | 71.9 % |
-| **Total** | **84.1 %** |
+| **Total** | **83.3 %** |
 
 El total no incluye el repositorio de PostgreSQL ni el arranque completo de `cmd/api`, que se prueban en `make test-integration`.
 

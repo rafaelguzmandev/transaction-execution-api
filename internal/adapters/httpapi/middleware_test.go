@@ -12,7 +12,7 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
-var generatedRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+var generatedRequestID = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
 func TestRequestID_NFR03_GeneratesOneWhenMissing(t *testing.T) {
 	s := newServer()
@@ -28,67 +28,21 @@ func TestRequestID_NFR03_GeneratesOneWhenMissing(t *testing.T) {
 	}
 }
 
-func TestRequestID_NFR03_PropagatesAValidIncomingID(t *testing.T) {
+// The service always generates its own id: an incoming one is never copied
+// to logs or headers, so it cannot forge log lines or grow without bound.
+func TestRequestID_NFR03_IgnoresTheIncomingID(t *testing.T) {
 	s := newServer()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/transactions", nil)
-	req.Header.Set("X-Request-Id", "abc-123_X.9")
+	req.Header.Set("X-Request-Id", "abc-123")
 
 	rec := s.do(req)
 
-	if got := rec.Header().Get("X-Request-Id"); got != "abc-123_X.9" {
-		t.Errorf("X-Request-Id = %q, want the incoming one", got)
+	got := rec.Header().Get("X-Request-Id")
+	if got == "abc-123" || !generatedRequestID.MatchString(got) {
+		t.Errorf("X-Request-Id = %q, want a new generated id", got)
 	}
-	if got := s.logLine(t, "http request")["request_id"]; got != "abc-123_X.9" {
-		t.Errorf("logged request_id = %v, want the incoming one", got)
-	}
-}
-
-// main wraps the whole mux, probes included, and New wraps the API again: a
-// request must keep the one id the outer layer gave it, in the header and in
-// the context the logs read.
-func TestRequestID_NFR03_NestedMiddlewareKeepsTheOuterID(t *testing.T) {
-	ctxID := func(r *http.Request) string {
-		id, _ := r.Context().Value(requestIDKey{}).(string)
-		return id
-	}
-	var outerID, innerID string
-	inner := WithRequestID(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		innerID = ctxID(r)
-	}))
-	outer := WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		outerID = ctxID(r)
-		inner.ServeHTTP(w, r)
-	}))
-	rec := httptest.NewRecorder()
-
-	outer.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil))
-
-	if !generatedRequestID.MatchString(outerID) {
-		t.Fatalf("outer id = %q, want a generated id", outerID)
-	}
-	if innerID != outerID {
-		t.Errorf("inner id = %q, want the outer %q", innerID, outerID)
-	}
-	if got := rec.Header().Get("X-Request-Id"); got != outerID {
-		t.Errorf("X-Request-Id = %q, want the outer %q", got, outerID)
-	}
-}
-
-// An incoming id is copied to logs and headers, so anything that could forge
-// log lines or grow without bound is replaced.
-func TestRequestID_NFR03_ReplacesAnUnsafeIncomingID(t *testing.T) {
-	for _, id := range []string{"has space", "new\nline", `quote"`, strings.Repeat("a", 129), "ñ"} {
-		t.Run(fmt.Sprintf("%.20q", id), func(t *testing.T) {
-			s := newServer()
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/transactions", nil)
-			req.Header.Set("X-Request-Id", id)
-
-			got := s.do(req).Header().Get("X-Request-Id")
-
-			if got == id || !generatedRequestID.MatchString(got) {
-				t.Errorf("X-Request-Id = %q, want a new generated id", got)
-			}
-		})
+	if logged := s.logLine(t, "http request")["request_id"]; logged != got {
+		t.Errorf("logged request_id = %v, want %q", logged, got)
 	}
 }
 
@@ -175,34 +129,13 @@ func TestLogs_NFR03_UncertainOutcomeIsAWarning(t *testing.T) {
 	}
 }
 
-// spec §6.3 note: in P-02 the provider id that could be read is logged at
-// ERROR next to our id, for reconciliation.
-func TestLogs_P02_InvalidApprovalLogsTheProviderIDAtError(t *testing.T) {
-	s := newServer()
-	s.exec.tx = unknownTx(t, application.FailureCodeProviderInvalidResponse)
-	s.exec.err = fmt.Errorf("transaction tx-unknown: %w",
-		&application.InvalidResponseError{ProviderTransactionID: "txn-orphan", Err: errors.New("balance has 3 decimals")})
-
-	rec := s.post(challengeRequest)
-
-	assertStatus(t, rec, http.StatusBadGateway)
-	l := s.logLine(t, "transaction processed")
-	if l["level"] != "ERROR" || l["transaction_id"] != "tx-unknown" || l["provider_transaction_id"] != "txn-orphan" {
-		t.Errorf("outcome log = %v", l)
-	}
-}
-
 // spec §6.4: always ERROR with transaction_id, account_id,
 // transaction_status and provider_transaction_id.
 func TestLogs_S13_PersistenceFailureIsLoggedForReconciliation(t *testing.T) {
 	s := newServer()
 	s.exec.tx = executedTx(t)
-	// Shaped like the use case's return (plan §3): it carries the provider id.
-	s.exec.err = &application.PersistenceError{
-		TransactionID:         "uuid-generado",
-		ProviderTransactionID: "txn-789",
-		Err:                   errors.New("pq: down"),
-	}
+	// Shaped like the use case's return: the provider id is in the transaction.
+	s.exec.err = &application.PersistenceError{TransactionID: "uuid-generado", Err: errors.New("pq: down")}
 
 	s.post(challengeRequest)
 

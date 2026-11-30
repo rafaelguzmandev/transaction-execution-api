@@ -15,7 +15,7 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
 )
 
-// maxBodyBytes caps the request body (NFR-04).
+// maxBodyBytes caps the request body.
 const maxBodyBytes = 1 << 20
 
 // Executor runs POST /transactions (application.Execute).
@@ -34,9 +34,9 @@ type handler struct {
 	logger *slog.Logger
 }
 
-// New returns the HTTP API: the transaction routes wrapped in the request-id,
-// access-log and recover middleware. clock only measures request durations.
-// A nil logger discards the logs.
+// New returns the HTTP API: the transaction routes wrapped in the access-log
+// and recover middleware. The caller wraps it in WithRequestID. clock only
+// measures request durations. A nil logger discards the logs.
 func New(exec Executor, list Lister, clock application.Clock, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -47,9 +47,8 @@ func New(exec Executor, list Lister, clock application.Clock, logger *slog.Logge
 	mux.HandleFunc("POST /transactions", h.createTransaction)
 	mux.HandleFunc("GET /transactions", h.listTransactions)
 
-	// Outermost first: the id exists before anything logs, and the access
-	// log sees the 500 written by recover.
-	return WithRequestID(withAccessLog(logger, clock, withRecover(logger, mux)))
+	// The access log is outside recover, so it sees the 500 recover writes.
+	return withAccessLog(logger, clock, withRecover(logger, mux))
 }
 
 // createTransaction decodes the body and hands it to the use case. All the
