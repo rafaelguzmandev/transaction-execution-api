@@ -19,7 +19,7 @@ ENV_FILE ?= $(if $(wildcard .env),.env,.env.example)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run up down logs
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run up down logs e2e
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -78,3 +78,10 @@ down: ## Stop the compose stack and delete its data volume
 
 logs: ## Follow the compose logs
 	docker compose logs -f
+
+# The stack is always torn down (with its volume) when the suite ends, pass
+# or fail, so every run starts from an empty database and journal.
+e2e: ## Run the e2e tests against a fresh compose stack, then tear it down (needs Docker)
+	@trap 'docker compose down -v' EXIT; \
+	docker compose up --build -d --wait && \
+	go test -race -count=1 -tags e2e ./test/e2e/...
