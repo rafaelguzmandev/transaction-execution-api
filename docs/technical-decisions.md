@@ -33,7 +33,7 @@ Cero y negativos son `Money` válidos: rechazarlos es una **regla de negocio** (
 
 **Por qué.** Con una sola moneda de 2 decimales, un entero es la representación más simple que es exacta. Comparar `amount > 100` o `amount ≤ 1_000_000` es aritmética entera.
 
-**Ventajas.** Exacto, rápido, sin dependencias y fácil de probar: el parser tiene tests table-driven y un fuzz test (`make fuzz`). La respuesta del proveedor (`balance`) se lee con el mismo parser, así que tampoco entra un `float64` por ahí.
+**Ventajas.** Exacto, rápido, sin dependencias y fácil de probar: el parser tiene tests table-driven y un fuzz test (`make fuzz`).
 
 **Trade-offs.**
 
@@ -50,14 +50,7 @@ Cero y negativos son `Money` válidos: rechazarlos es una **regla de negocio** (
 
 **Problema.** El servicio tiene tres cosas que conviene aislar: reglas de negocio que deben probarse sin red ni base de datos, un proveedor HTTP que falla de muchas formas, y una base de datos. El reto valora explícitamente la separación de capas y la inversión de dependencias, pero también el pragmatismo.
 
-**Decisión.** Hexagonal ligera, en cuatro paquetes:
-
-| Paquete | Responsabilidad | Importa |
-|---|---|---|
-| `internal/domain` | `Money`, `Transaction` (inmutable, con sus transiciones `Mark*`), `Policy` (reglas de negocio) | Solo la stdlib |
-| `internal/application` | Casos de uso `Execute` y `List`, **puertos** (interfaces) y errores tipados | `domain` |
-| `internal/adapters/*` | `httpapi` (HTTP ↔ casos de uso), `provider` (cliente del proveedor + breaker), `postgres` (repositorio + migraciones) | `application`, `domain` |
-| `cmd/api` | Configuración, cableado y apagado ordenado. No tiene lógica | Todo |
+**Decisión.** Hexagonal ligera: `domain` (solo stdlib), `application` (casos de uso, puertos y errores tipados), `adapters/*` (`httpapi`, `provider`, `postgres`) y `cmd/api` (solo cableado). La tabla de paquetes está en el [README §5](../README.md#5-arquitectura).
 
 Las interfaces viven **en quien las consume** (`application`): `ProviderGateway`, `TransactionRepository`, `Clock` e `IDGenerator`. Son pequeñas (uno o dos métodos) y los adaptadores las implementan sin saber quién los usa.
 
@@ -107,14 +100,7 @@ El cliente (`adapters/provider`) clasifica **cualquier** respuesta con la matriz
 
 **Problema.** El reto define dos resultados, ejecutada y rechazada. Pero hay un tercer caso que en una fintech importa más que los otros dos: **no saber** si el proveedor ejecutó. El mock lo deja claro: `acc-timeout` **aprueba** a los 10 s, y nosotros dejamos de esperar a los 3 s. Si a eso lo llamáramos "fallido", un operador lo reintentaría y el cliente recibiría el dinero dos veces.
 
-**Decisión.** Cuatro estados finales con significado fijo:
-
-| Estado | Significado | ¿Se movió dinero? | ¿Reintentar? |
-|---|---|---|---|
-| `EXECUTED` | El proveedor confirmó la aprobación | Sí | No |
-| `REJECTED` | El proveedor confirmó el rechazo | No | Solo si cambia algo (p. ej. hay fondos) |
-| `FAILED` | La petición **seguro no llegó** al proveedor | No | Sí, es seguro |
-| `UNKNOWN` | **No se sabe** si llegó ni si se ejecutó | Quizá | **Nunca automáticamente**: conciliar |
+**Decisión.** Cuatro estados finales con significado fijo: `EXECUTED` y `REJECTED` son confirmaciones del proveedor; `FAILED` significa que la petición **seguro no llegó** (reintentar es seguro); `UNKNOWN`, que **no se sabe** si llegó ni si se ejecutó (nunca se reintenta automáticamente: se concilia). Tabla en el [README §4](../README.md#4-cómo-funciona) y definición exacta en la [spec §6.1](spec.md#61-semántica-de-los-estados).
 
 Regla general: **ante contradicción o duda, `UNKNOWN`**. Nunca se asume que no hubo ejecución.
 
@@ -174,7 +160,7 @@ Regla general: **ante contradicción o duda, `UNKNOWN`**. Nunca se asume que no 
 
 Antes de llamar al proveedor también se valida que todo el texto se pueda guardar (UTF-8 válido y sin NUL). Si no, PostgreSQL rechazaría el `INSERT` *después* de mover el dinero.
 
-**Ventajas.** Consultas típicas de menos de 1 ms con 1 M de filas (ver la evidencia en el [README](../README.md#10-escalabilidad-y-rendimiento)), escrituras idempotentes y un fallo de persistencia que el cliente puede entender.
+**Ventajas.** Consultas típicas de menos de 1 ms con 1 M de filas (ver la evidencia en el [README §9](../README.md#9-escalabilidad-y-rendimiento)), escrituras idempotentes y un fallo de persistencia que el cliente puede entender.
 
 **Trade-offs.**
 
@@ -232,9 +218,9 @@ Los nombres y comentarios de los tests usan identificadores del proceso de desar
 | `plan §8` | Resiliencia y presupuesto de tiempos | §4 y §6 |
 | `C-01` | Texto que PostgreSQL no puede guardar se rechaza antes de llamar al proveedor | §5 y spec A-11 |
 | `H-01`, `M-01` | Profundidad máxima de paginación, timeout de 2 s del listado, `page` enorme → 400 | §5 y [spec §5.2](spec.md#52-get-transactions) |
-| `H-02`, `L-01` | Presupuesto de tiempos validado al arrancar; segundo `SIGTERM` | §6 |
+| `H-02`, `L-01` | Presupuesto de tiempos acotado por configuración; segundo `SIGTERM` | §6 |
 | `M-03` | El `transactionId` del proveedor se loguea aunque falle el guardado | §5 y [spec §6.4](spec.md#64-falla-la-persistencia-tras-determinar-el-estado) |
 | `M-04` | El `Transport` de `net/http` no debe reenviar el `POST` | §4 |
 | `M-05` | El `CHECK` de la tabla dice lo mismo que las transiciones del dominio | §5 |
-| `L-05` | `make e2e` corre en un proyecto compose aislado | [README §9](../README.md#9-testing) |
+| `L-05` | `make e2e` corre en un proyecto compose aislado | [README §8](../README.md#8-testing) |
 | `T15`, `T17`, `T18` | Tareas del plan: Dockerfile, circuit breaker, evidencia de rendimiento | README |

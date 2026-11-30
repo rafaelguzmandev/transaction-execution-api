@@ -14,7 +14,7 @@ const (
 	DefaultPage  = 1
 	DefaultLimit = 20
 	MaxLimit     = 100
-	// MaxDepth caps page × limit: OFFSET cost grows with depth (README §10).
+	// MaxDepth caps page × limit: OFFSET cost grows with depth (README §9).
 	MaxDepth = 10_000
 )
 
