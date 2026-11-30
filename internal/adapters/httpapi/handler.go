@@ -1,0 +1,179 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
+	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
+)
+
+// maxBodyBytes caps the request body (NFR-04).
+const maxBodyBytes = 1 << 20
+
+// Executor runs POST /transactions (application.Execute).
+type Executor interface {
+	Execute(ctx context.Context, cmd application.ExecuteCommand) (domain.Transaction, error)
+}
+
+// Lister runs GET /transactions (application.List).
+type Lister interface {
+	List(ctx context.Context, q application.ListQuery) (application.ListResult, error)
+}
+
+type handler struct {
+	exec   Executor
+	list   Lister
+	logger *slog.Logger
+}
+
+// New returns the HTTP API: the transaction routes wrapped in the request-id,
+// access-log and recover middleware. clock only measures request durations.
+// A nil logger discards the logs.
+func New(exec Executor, list Lister, clock application.Clock, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	h := &handler{exec: exec, list: list, logger: logger}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /transactions", h.createTransaction)
+	mux.HandleFunc("GET /transactions", h.listTransactions)
+
+	// Outermost first: the id exists before anything logs, and the access
+	// log sees the 500 written by recover.
+	return withRequestID(withAccessLog(logger, clock, withRecover(logger, mux)))
+}
+
+// createTransaction decodes the body and hands it to the use case. All the
+// validation beyond JSON syntax and types lives in the domain.
+func (h *handler) createTransaction(w http.ResponseWriter, r *http.Request) {
+	req, err := decodeJSON[createTransactionRequest](w, r)
+	if err != nil {
+		h.writeError(w, r, err, domain.Transaction{})
+		return
+	}
+
+	tx, err := h.exec.Execute(r.Context(), req.command())
+	if tx.IsResolved() {
+		h.logOutcome(r.Context(), tx, err)
+	}
+	if err != nil {
+		h.writeError(w, r, err, tx)
+		return
+	}
+	h.writeJSON(w, r, http.StatusCreated, newTransactionResponse(tx))
+}
+
+func (h *handler) listTransactions(w http.ResponseWriter, r *http.Request) {
+	q, err := parseListQuery(r.URL.Query())
+	if err != nil {
+		h.writeError(w, r, err, domain.Transaction{})
+		return
+	}
+
+	res, err := h.list.List(r.Context(), q)
+	if err != nil {
+		h.writeError(w, r, err, domain.Transaction{})
+		return
+	}
+	h.writeJSON(w, r, http.StatusOK, newPageResponse(res))
+}
+
+// Errors of the body itself, before any field is looked at.
+var (
+	errBodyNotObject = errors.New("request body must be a single JSON object")
+	errBodyTooLarge  = errors.New("request body must not exceed 1 MiB")
+)
+
+// decodeJSON decodes exactly one JSON object as a T, rejecting unknown
+// fields, trailing data and bodies over maxBodyBytes. Errors are returned as
+// a format *domain.ValidationError so they map to 400 like any other.
+func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+	var zero T
+	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+
+	// Decoding into a pointer tells a JSON null (pointer left nil) from an
+	// object: encoding/json would silently accept null into a struct.
+	var dst *T
+	if err := dec.Decode(&dst); err != nil {
+		return zero, bodyError(err)
+	}
+	if dst == nil {
+		return zero, bodyError(errBodyNotObject)
+	}
+	// A second Decode must hit EOF: anything else is a second value or garbage.
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return zero, bodyError(errBodyNotObject)
+	}
+	return *dst, nil
+}
+
+// bodyError turns a decoding error into a field error with a fixed message:
+// the decoder's own text names Go types and must not reach the client.
+func bodyError(err error) error {
+	field, msg := "", errBodyNotObject.Error()
+
+	var (
+		tooLarge  *http.MaxBytesError
+		typeErr   *json.UnmarshalTypeError
+		unknownFn string
+	)
+	switch {
+	case errors.As(err, &tooLarge):
+		msg = errBodyTooLarge.Error()
+	case errors.Is(err, domain.ErrInvalidMoney):
+		// Money is only used by amount; its own message is generic.
+		field, msg = "amount", "amount must be a JSON number without exponent and with at most 2 decimals"
+	case errors.As(err, &typeErr) && typeErr.Field != "":
+		// Every request field but amount (handled above) is a string.
+		field, msg = typeErr.Field, typeErr.Field+" must be a string"
+	case unknownField(err, &unknownFn):
+		field, msg = unknownFn, "unknown field "+unknownFn
+	}
+	return &domain.ValidationError{
+		Kind:   domain.ErrInvalidRequest,
+		Errors: []domain.FieldError{{Code: domain.CodeInvalidRequest, Field: field, Message: msg}},
+	}
+}
+
+// unknownField extracts the name from the error of DisallowUnknownFields,
+// which encoding/json only exposes as text: `json: unknown field "x"`.
+func unknownField(err error, name *string) bool {
+	rest, ok := strings.CutPrefix(err.Error(), `json: unknown field "`)
+	if !ok {
+		return false
+	}
+	*name, ok = strings.CutSuffix(rest, `"`)
+	return ok
+}
+
+func (h *handler) writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
+	writeBody(w, h.loggerFor(r.Context()), status, "application/json", v)
+}
+
+func writeBody(w http.ResponseWriter, logger *slog.Logger, status int, contentType string, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		// Only reachable through a programming error in the DTOs.
+		logger.Error("encode response", "error", err)
+		status, contentType, body = http.StatusInternalServerError, problemContentType, internalProblemBody
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(status)
+	if _, err := w.Write(body); err != nil {
+		logger.Debug("write response", "error", err)
+	}
+}
+
+// loggerFor returns the base logger with the request id of ctx.
+func (h *handler) loggerFor(ctx context.Context) *slog.Logger {
+	return withRequestIDAttr(ctx, h.logger)
+}
