@@ -1,0 +1,9 @@
+# The build only needs go.mod, go.sum, cmd/ and internal/. Everything else
+# stays out of the context: smaller and faster to send, and no local secrets
+# (.env) or binaries can end up in a layer by accident.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+**/*_test.go
