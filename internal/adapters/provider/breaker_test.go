@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -83,9 +82,8 @@ func newTestBreaker(t *testing.T, openTimeout time.Duration) (*Breaker, *fakeExc
 	fake := &fakeExchanger{answer: answerApproved}
 	var logs bytes.Buffer
 	b, err := newBreaker(fake, BreakerConfig{
-		FailureRatio: 0.5,
-		OpenTimeout:  openTimeout,
-		Logger:       slog.New(slog.NewJSONHandler(&logs, nil)),
+		OpenTimeout: openTimeout,
+		Logger:      slog.New(slog.NewJSONHandler(&logs, nil)),
 	})
 	if err != nil {
 		t.Fatalf("newBreaker: %v", err)
@@ -356,7 +354,7 @@ func TestBreaker_S06_P13_HalfOpenWithoutQuotaFailsFast(t *testing.T) {
 // A connection error retried by the client still counts as one failure.
 func TestBreaker_S05_P12_WrapsTheConnectionRetryAsOneFailure(t *testing.T) {
 	tc := newTestClient(t, "http://"+closedAddr(t), time.Second, nil)
-	b, err := NewBreaker(tc.Client, BreakerConfig{FailureRatio: 0.5, OpenTimeout: planOpenTimeout})
+	b, err := NewBreaker(tc.Client, BreakerConfig{OpenTimeout: planOpenTimeout})
 	if err != nil {
 		t.Fatalf("NewBreaker: %v", err)
 	}
@@ -398,7 +396,7 @@ func TestBreaker_NFR02_RealClientCountsByHTTPStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := newFakeProvider(t, reply(tt.status, rejectedBody))
 			tc := newTestClient(t, fp.srv.URL, time.Second, nil)
-			b, err := NewBreaker(tc.Client, BreakerConfig{FailureRatio: 0.5, OpenTimeout: planOpenTimeout})
+			b, err := NewBreaker(tc.Client, BreakerConfig{OpenTimeout: planOpenTimeout})
 			if err != nil {
 				t.Fatalf("NewBreaker: %v", err)
 			}
@@ -431,12 +429,8 @@ func TestNewBreaker_NFR02_RejectsInvalidConfig(t *testing.T) {
 		name string
 		cfg  BreakerConfig
 	}{
-		{"zero ratio", BreakerConfig{FailureRatio: 0, OpenTimeout: time.Second}},
-		{"negative ratio", BreakerConfig{FailureRatio: -0.1, OpenTimeout: time.Second}},
-		{"ratio above 1", BreakerConfig{FailureRatio: 1.5, OpenTimeout: time.Second}},
-		{"NaN ratio", BreakerConfig{FailureRatio: math.NaN(), OpenTimeout: time.Second}},
-		{"zero open timeout", BreakerConfig{FailureRatio: 0.5}},
-		{"negative open timeout", BreakerConfig{FailureRatio: 0.5, OpenTimeout: -time.Second}},
+		{"zero open timeout", BreakerConfig{}},
+		{"negative open timeout", BreakerConfig{OpenTimeout: -time.Second}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -447,12 +441,12 @@ func TestNewBreaker_NFR02_RejectsInvalidConfig(t *testing.T) {
 	}
 }
 
-// The fixed thresholds are the plan §8 values; the configurable ones come
-// from BREAKER_FAILURE_RATIO and BREAKER_OPEN_TIMEOUT.
+// The thresholds are fixed; only the open timeout comes from
+// BREAKER_OPEN_TIMEOUT, because it is also the Retry-After.
 func TestBreaker_NFR02_ThresholdsAreThePlanValues(t *testing.T) {
-	if breakerConsecutiveFailures != 5 || breakerMinRequests != 20 ||
+	if breakerConsecutiveFailures != 5 || breakerMinRequests != 20 || breakerFailureRatio != 0.5 ||
 		breakerInterval != 60*time.Second || breakerHalfOpenProbes != 3 {
-		t.Errorf("thresholds = %d consecutive, %d requests, %v window, %d probes; want 5, 20, 60s, 3",
-			breakerConsecutiveFailures, breakerMinRequests, breakerInterval, breakerHalfOpenProbes)
+		t.Errorf("thresholds = %d consecutive, %d requests, %v ratio, %v window, %d probes; want 5, 20, 0.5, 60s, 3",
+			breakerConsecutiveFailures, breakerMinRequests, breakerFailureRatio, breakerInterval, breakerHalfOpenProbes)
 	}
 }

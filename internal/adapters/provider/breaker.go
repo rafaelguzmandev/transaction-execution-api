@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -12,10 +11,11 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
-// Fixed thresholds; only the ratio and open timeout are configurable.
+// Fixed thresholds; only the open timeout is configurable (it is the Retry-After).
 const (
 	breakerConsecutiveFailures = 5
 	breakerMinRequests         = 20 // so 1 failure out of 2 does not trip it
+	breakerFailureRatio        = 0.5
 	breakerInterval            = 60 * time.Second
 	breakerHalfOpenProbes      = 3
 )
@@ -29,9 +29,8 @@ type exchanger interface {
 
 // BreakerConfig configures the Breaker.
 type BreakerConfig struct {
-	FailureRatio float64       // in (0, 1]
-	OpenTimeout  time.Duration // also the Retry-After
-	Logger       *slog.Logger  // nil discards
+	OpenTimeout time.Duration // also the Retry-After
+	Logger      *slog.Logger  // nil discards
 }
 
 // Breaker wraps the Client in a circuit breaker. While open it returns an
@@ -53,10 +52,6 @@ func NewBreaker(client *Client, cfg BreakerConfig) (*Breaker, error) {
 }
 
 func newBreaker(next exchanger, cfg BreakerConfig) (*Breaker, error) {
-	// Positive check so NaN is rejected too.
-	if !(cfg.FailureRatio > 0 && cfg.FailureRatio <= 1) {
-		return nil, fmt.Errorf("breaker failure ratio must be in (0, 1], got %v", cfg.FailureRatio)
-	}
 	if cfg.OpenTimeout <= 0 {
 		return nil, errors.New("breaker open timeout must be positive")
 	}
@@ -73,7 +68,7 @@ func newBreaker(next exchanger, cfg BreakerConfig) (*Breaker, error) {
 		ReadyToTrip: func(c gobreaker.Counts) bool {
 			return c.ConsecutiveFailures >= breakerConsecutiveFailures ||
 				(c.Requests >= breakerMinRequests &&
-					float64(c.TotalFailures) >= cfg.FailureRatio*float64(c.Requests))
+					float64(c.TotalFailures) >= breakerFailureRatio*float64(c.Requests))
 		},
 		OnStateChange: func(name string, from, to gobreaker.State) {
 			logger.Warn("circuit breaker state changed",

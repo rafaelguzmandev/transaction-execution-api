@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	// The request budget must fit in WriteTimeout (see checkTimeBudget).
+	// The request budget must fit in WriteTimeout (see maxProviderTimeout).
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 5 * time.Second
 	writeTimeout      = 15 * time.Second
@@ -86,9 +86,8 @@ func run(ctx context.Context, stopSignals func(), getenv func(string) string, st
 		return fmt.Errorf("provider client: %w", err)
 	}
 	gateway, err := provider.NewBreaker(client, provider.BreakerConfig{
-		FailureRatio: cfg.BreakerFailureRatio,
-		OpenTimeout:  cfg.BreakerOpenTimeout,
-		Logger:       logger,
+		OpenTimeout: cfg.BreakerOpenTimeout,
+		Logger:      logger,
 	})
 	if err != nil {
 		return fmt.Errorf("provider circuit breaker: %w", err)

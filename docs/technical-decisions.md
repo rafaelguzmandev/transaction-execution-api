@@ -207,11 +207,11 @@ Antes de llamar al proveedor también se valida que todo el texto se pueda guard
 | Margen para escribir la respuesta | 0.5 s |
 | **Total** | **≈ 14.6 s** |
 
-Se cumple **total < `WriteTimeout` (15 s) < `SHUTDOWN_TIMEOUT` (20 s) < `stop_grace_period` de compose (25 s)**. Al arrancar, `loadConfig` comprueba esta cadena y rechaza cualquier configuración que la rompa. Por ejemplo, con 1 reintento el `PROVIDER_TIMEOUT` máximo aceptado es ≈ 3.4 s.
+Se cumple **total < `WriteTimeout` (15 s) < `SHUTDOWN_TIMEOUT` (20 s) < `stop_grace_period` de compose (25 s)**. Para que la cadena no se pueda romper por configuración, `loadConfig` acota las variables en lugar de recalcular la suma: `PROVIDER_TIMEOUT` debe estar entre 1 s (exclusivo; es el timeout de conexión) y 3 s, `PROVIDER_MAX_RETRIES` entre 0 y 1, y `SHUTDOWN_TIMEOUT` debe superar el `WriteTimeout`. Un test unitario comprueba que con los valores máximos el total sigue por debajo de 15 s.
 
 Con `SIGTERM`, el servidor deja de aceptar conexiones, espera a los requests en curso y solo después cierra el pool de PostgreSQL. Un segundo `SIGTERM` mata el proceso.
 
-**Trade-offs.** Los límites son conservadores: un proveedor que tarde 4 s siempre dará `UNKNOWN`. Subir `PROVIDER_TIMEOUT` obliga a subir también el resto de la cadena.
+**Trade-offs.** Los límites son conservadores: un proveedor que tarde 4 s siempre dará `UNKNOWN`. Subir el máximo de `PROVIDER_TIMEOUT` obliga a cambiar el código y a subir también el resto de la cadena; el test lo detecta.
 
 **En producción.** `terminationGracePeriodSeconds` de Kubernetes mayor que `SHUTDOWN_TIMEOUT`, y métricas de latencia del proveedor para ajustar el timeout con datos reales.
 

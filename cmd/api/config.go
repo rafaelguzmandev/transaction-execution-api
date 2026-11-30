@@ -10,28 +10,27 @@ import (
 	"time"
 
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/adapters/provider"
-	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
+// The provider settings are bounded so a POST always fits in WriteTimeout
+// (TestTimeBudget_H02_LargestSettingsFitWriteTimeout checks the sum).
 const (
 	maxProviderRetries = 1
-	// responseMargin covers writing the response after persistence.
-	responseMargin = 500 * time.Millisecond
+	maxProviderTimeout = 3 * time.Second
 )
 
 // config holds every setting read from the environment (see .env.example).
 type config struct {
-	HTTPAddr            string
-	DatabaseURL         string
-	DBMaxConns          int32
-	MigrateOnStart      bool
-	ProviderBaseURL     string
-	ProviderTimeout     time.Duration
-	ProviderMaxRetries  int
-	BreakerFailureRatio float64
-	BreakerOpenTimeout  time.Duration
-	ShutdownTimeout     time.Duration
-	LogLevel            slog.Level
+	HTTPAddr           string
+	DatabaseURL        string
+	DBMaxConns         int32
+	MigrateOnStart     bool
+	ProviderBaseURL    string
+	ProviderTimeout    time.Duration
+	ProviderMaxRetries int
+	BreakerOpenTimeout time.Duration
+	ShutdownTimeout    time.Duration
+	LogLevel           slog.Level
 }
 
 // loadConfig reports every invalid variable at once and never echoes
@@ -39,46 +38,23 @@ type config struct {
 func loadConfig(getenv func(string) string) (config, error) {
 	r := envReader{getenv: getenv}
 	cfg := config{
-		HTTPAddr:            r.str("HTTP_ADDR", ":8080"),
-		DatabaseURL:         r.required("DATABASE_URL"),
-		DBMaxConns:          r.int32("DB_MAX_CONNS", 20, 1),
-		MigrateOnStart:      r.bool("MIGRATE_ON_START", true),
-		ProviderBaseURL:     r.required("PROVIDER_BASE_URL"),
-		ProviderTimeout:     r.duration("PROVIDER_TIMEOUT", 3*time.Second),
-		ProviderMaxRetries:  r.int("PROVIDER_MAX_RETRIES", 1, 0, maxProviderRetries),
-		BreakerFailureRatio: r.ratio("BREAKER_FAILURE_RATIO", 0.5),
-		BreakerOpenTimeout:  r.duration("BREAKER_OPEN_TIMEOUT", 30*time.Second),
-		ShutdownTimeout:     r.duration("SHUTDOWN_TIMEOUT", 20*time.Second),
-		LogLevel:            r.logLevel("LOG_LEVEL", slog.LevelInfo),
-	}
-	if len(r.errs) == 0 {
-		r.errs = checkTimeBudget(cfg)
+		HTTPAddr:        r.str("HTTP_ADDR", ":8080"),
+		DatabaseURL:     r.required("DATABASE_URL"),
+		DBMaxConns:      r.int32("DB_MAX_CONNS", 20, 1),
+		MigrateOnStart:  r.bool("MIGRATE_ON_START", true),
+		ProviderBaseURL: r.required("PROVIDER_BASE_URL"),
+		// Above the dial timeout, so an unreachable provider is a dial error.
+		ProviderTimeout:    r.duration("PROVIDER_TIMEOUT", 3*time.Second, provider.DialTimeout, maxProviderTimeout),
+		ProviderMaxRetries: r.int("PROVIDER_MAX_RETRIES", 1, 0, maxProviderRetries),
+		BreakerOpenTimeout: r.duration("BREAKER_OPEN_TIMEOUT", 30*time.Second, 0, 0),
+		// Longer than WriteTimeout, so shutdown waits for any in-flight POST.
+		ShutdownTimeout: r.duration("SHUTDOWN_TIMEOUT", 20*time.Second, writeTimeout, 0),
+		LogLevel:        r.logLevel("LOG_LEVEL", slog.LevelInfo),
 	}
 	if err := errors.Join(r.errs...); err != nil {
 		return config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	return cfg, nil
-}
-
-// checkTimeBudget rejects timeouts that cannot all fit: a POST must finish
-// within WriteTimeout, and WriteTimeout within SHUTDOWN_TIMEOUT.
-func checkTimeBudget(cfg config) []error {
-	var errs []error
-	if cfg.ProviderTimeout <= provider.DialTimeout {
-		errs = append(errs, fmt.Errorf("PROVIDER_TIMEOUT: must be greater than the %s connection timeout, got %s",
-			provider.DialTimeout, cfg.ProviderTimeout))
-	}
-	providerWorst := provider.WorstCase(cfg.ProviderTimeout, cfg.ProviderMaxRetries)
-	if total := readTimeout + providerWorst + application.SaveDeadline + responseMargin; total >= writeTimeout {
-		errs = append(errs, fmt.Errorf(
-			"PROVIDER_TIMEOUT, PROVIDER_MAX_RETRIES: a request may take %s (body %s + provider %s + persistence %s + response %s), not below the server WriteTimeout %s",
-			total, readTimeout, providerWorst, application.SaveDeadline, responseMargin, writeTimeout))
-	}
-	if cfg.ShutdownTimeout <= writeTimeout {
-		errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT: must be greater than the server WriteTimeout %s, got %s",
-			writeTimeout, cfg.ShutdownTimeout))
-	}
-	return errs
 }
 
 // envReader collects every error; an unset or blank variable takes its default.
@@ -137,20 +113,6 @@ func (r *envReader) int32(key string, def, minimum int32) int32 {
 	return int32(n)
 }
 
-// ratio reads a fraction in (0, 1]; the positive check also rejects NaN.
-func (r *envReader) ratio(key string, def float64) float64 {
-	raw, ok := r.lookup(key)
-	if !ok {
-		return def
-	}
-	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil || !(f > 0 && f <= 1) {
-		r.fail(key, "must be a number in (0, 1], got %q", raw)
-		return def
-	}
-	return f
-}
-
 func (r *envReader) bool(key string, def bool) bool {
 	raw, ok := r.lookup(key)
 	if !ok {
@@ -164,14 +126,19 @@ func (r *envReader) bool(key string, def bool) bool {
 	return b
 }
 
-func (r *envReader) duration(key string, def time.Duration) time.Duration {
+// duration reads a duration d with above < d, and d <= atMost unless atMost is 0.
+func (r *envReader) duration(key string, def, above, atMost time.Duration) time.Duration {
 	raw, ok := r.lookup(key)
 	if !ok {
 		return def
 	}
 	d, err := time.ParseDuration(raw)
-	if err != nil || d <= 0 {
-		r.fail(key, "must be a positive duration such as 3s, got %q", raw)
+	if err != nil || d <= above || (atMost > 0 && d > atMost) {
+		bounds := "greater than " + above.String()
+		if atMost > 0 {
+			bounds += " and at most " + atMost.String()
+		}
+		r.fail(key, "must be a duration such as 3s, %s, got %q", bounds, raw)
 		return def
 	}
 	return d

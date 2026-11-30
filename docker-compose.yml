@@ -19,7 +19,6 @@ services:
       PROVIDER_BASE_URL: "http://wiremock:8080"
       PROVIDER_TIMEOUT: "3s"
       PROVIDER_MAX_RETRIES: "1"
-      BREAKER_FAILURE_RATIO: "0.5"
       BREAKER_OPEN_TIMEOUT: "30s"
       SHUTDOWN_TIMEOUT: "20s"
       LOG_LEVEL: "info"
