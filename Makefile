@@ -14,9 +14,12 @@ GOVULNCHECK   := $(TOOLS_BIN)/govulncheck
 COVER_PROFILE := coverage.out
 FUZZTIME      ?= 30s
 
+# make run reads .env if it exists, otherwise the committed .env.example.
+ENV_FILE ?= $(if $(wildcard .env),.env,.env.example)
+
 .DEFAULT_GOAL := help
 
-.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration
+.PHONY: help tools tidy fmt fmt-check vet lint test cover vuln check fuzz test-integration run
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -62,3 +65,7 @@ vuln: $(GOVULNCHECK) ## Scan dependencies and stdlib for known vulnerabilities
 	$(GOVULNCHECK) ./...
 
 check: fmt-check vet lint test vuln ## Task gate: fmt-check + vet + lint + test + vuln
+
+run: ## Run the API locally against compose's postgres and wiremock (start them first; loads ENV_FILE)
+	go build -o $(TOOLS_BIN)/api ./cmd/api
+	set -a && . ./$(ENV_FILE) && set +a && exec $(TOOLS_BIN)/api

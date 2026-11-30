@@ -1,0 +1,155 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// config holds every setting of the service, read from the environment
+// variables of plan §10. The BREAKER_* variables belong to the circuit
+// breaker (T17) and are not read yet.
+type config struct {
+	HTTPAddr           string
+	DatabaseURL        string
+	DBMaxConns         int32
+	MigrateOnStart     bool
+	ProviderBaseURL    string
+	ProviderTimeout    time.Duration
+	ProviderMaxRetries int
+	ShutdownTimeout    time.Duration
+	LogLevel           slog.Level
+}
+
+// loadConfig reads the configuration through getenv (os.Getenv in main) and
+// reports every invalid variable at once. Messages name the variable but
+// never echo DATABASE_URL, which carries the password.
+func loadConfig(getenv func(string) string) (config, error) {
+	r := envReader{getenv: getenv}
+	cfg := config{
+		HTTPAddr:           r.str("HTTP_ADDR", ":8080"),
+		DatabaseURL:        r.required("DATABASE_URL"),
+		DBMaxConns:         r.int32("DB_MAX_CONNS", 20, 1),
+		MigrateOnStart:     r.bool("MIGRATE_ON_START", true),
+		ProviderBaseURL:    r.required("PROVIDER_BASE_URL"),
+		ProviderTimeout:    r.duration("PROVIDER_TIMEOUT", 3*time.Second),
+		ProviderMaxRetries: r.int("PROVIDER_MAX_RETRIES", 1, 0),
+		ShutdownTimeout:    r.duration("SHUTDOWN_TIMEOUT", 20*time.Second),
+		LogLevel:           r.logLevel("LOG_LEVEL", slog.LevelInfo),
+	}
+	if err := errors.Join(r.errs...); err != nil {
+		return config{}, fmt.Errorf("invalid configuration: %w", err)
+	}
+	return cfg, nil
+}
+
+// envReader parses variables and collects the errors instead of stopping
+// at the first one. An unset or blank variable takes its default.
+type envReader struct {
+	getenv func(string) string
+	errs   []error
+}
+
+func (r *envReader) lookup(key string) (string, bool) {
+	v := strings.TrimSpace(r.getenv(key))
+	return v, v != ""
+}
+
+func (r *envReader) fail(key, format string, args ...any) {
+	r.errs = append(r.errs, fmt.Errorf("%s: "+format, append([]any{key}, args...)...))
+}
+
+func (r *envReader) str(key, def string) string {
+	if v, ok := r.lookup(key); ok {
+		return v
+	}
+	return def
+}
+
+func (r *envReader) required(key string) string {
+	v, ok := r.lookup(key)
+	if !ok {
+		r.fail(key, "is required")
+	}
+	return v
+}
+
+func (r *envReader) int(key string, def, minimum int) int {
+	raw, ok := r.lookup(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < minimum {
+		r.fail(key, "must be an integer >= %d, got %q", minimum, raw)
+		return def
+	}
+	return n
+}
+
+// int32 exists because pgxpool sizes the pool with an int32; parsing with
+// bitSize 32 rejects anything that does not fit.
+func (r *envReader) int32(key string, def, minimum int32) int32 {
+	raw, ok := r.lookup(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n < int64(minimum) {
+		r.fail(key, "must be an integer between %d and %d, got %q", minimum, math.MaxInt32, raw)
+		return def
+	}
+	return int32(n)
+}
+
+func (r *envReader) bool(key string, def bool) bool {
+	raw, ok := r.lookup(key)
+	if !ok {
+		return def
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		r.fail(key, "must be true or false, got %q", raw)
+		return def
+	}
+	return b
+}
+
+// duration accepts Go durations ("3s", "1500ms"); a bare number has no unit
+// and is rejected. It must be positive.
+func (r *envReader) duration(key string, def time.Duration) time.Duration {
+	raw, ok := r.lookup(key)
+	if !ok {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		r.fail(key, "must be a positive duration such as 3s, got %q", raw)
+		return def
+	}
+	return d
+}
+
+func (r *envReader) logLevel(key string, def slog.Level) slog.Level {
+	raw, ok := r.lookup(key)
+	if !ok {
+		return def
+	}
+	switch strings.ToLower(raw) {
+	case "debug":
+		return slog.LevelDebug
+	case "info":
+		return slog.LevelInfo
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		r.fail(key, "must be debug, info, warn or error, got %q", raw)
+		return def
+	}
+}
