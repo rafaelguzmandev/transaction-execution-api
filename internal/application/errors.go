@@ -42,12 +42,12 @@ func (e *CircuitOpenError) Error() string {
 func (e *CircuitOpenError) Unwrap() error { return ErrProviderUnavailable }
 
 // ErrPersistence means the transaction could not be saved after its retries
-// (spec §6.4, ADR-0005). It prevails over any provider error. → 500.
+// (spec §6.4). It prevails over any provider error. → 500.
 var ErrPersistence = errors.New("persistence failed")
 
 // PersistenceError is the ErrPersistence returned by Execute. Besides the
 // cause it keeps what is needed to reconcile the unsaved outcome by hand
-// (M-03): the provider id, even when only an invalid response carried it
+// from the log: the provider id, even when only an invalid response carried it
 // (P-02), and the provider error that resolved the transaction.
 //
 // OutcomeErr is kept as a field and deliberately not unwrapped: errors.Is on
@@ -104,6 +104,6 @@ func (e *InvalidResponseError) Unwrap() []error {
 }
 
 // ErrQueryTimeout means a GET /transactions query did not finish within
-// ListTimeout and was cancelled (H-01). Retrying is safe: nothing changed.
+// ListTimeout and was cancelled. Retrying is safe: nothing changed.
 // → 503.
 var ErrQueryTimeout = errors.New("query timeout")

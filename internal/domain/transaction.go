@@ -20,7 +20,7 @@ const (
 // Valid reports whether t is exactly CREDIT or DEBIT (case-sensitive).
 func (t Type) Valid() bool { return t == TypeCredit || t == TypeDebit }
 
-// Status is the final outcome of a transaction (spec §6.1, ADR-0006). The
+// Status is the final outcome of a transaction (spec §6.1). The
 // empty Status means "not resolved yet": it only exists in memory between
 // building the transaction and applying the provider result, and is never
 // persisted, so there is no PENDING value.
@@ -101,7 +101,7 @@ type NewTransactionParams struct {
 // unexported so the only way to change it is a Mark* method, which returns a
 // new value. Every text it holds is storable in PostgreSQL (ValidText), so an
 // outcome the provider already executed never fails to persist because of
-// its text (C-01). Provider data (id, balance, executedAt) exists only in EXECUTED
+// its text. Provider data (id, balance, executedAt) exists only in EXECUTED
 // and failure data only outside it, mirroring chk_tx_outcome in the database.
 type Transaction struct {
 	id             string

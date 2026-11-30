@@ -15,14 +15,14 @@ const (
 	DefaultLimit = 20
 	MaxLimit     = 100
 
-	// MaxDepth caps page × limit, the rows a client can page through (H-01).
+	// MaxDepth caps page × limit, the rows a client can page through.
 	// OFFSET walks and discards every skipped row, so its cost grows
 	// linearly with the depth: on 1 M rows the deepest page took 750–860 ms,
 	// while at this depth the common shapes stay under 25 ms (README §8).
 	MaxDepth = 10_000
 )
 
-// ListTimeout bounds one GET /transactions query (H-01). It is independent
+// ListTimeout bounds one GET /transactions query. It is independent
 // of SaveDeadline: a slow listing gives its connection back to the pool long
 // before a POST that already executed would run out of time to persist.
 const ListTimeout = 2 * time.Second
@@ -71,7 +71,7 @@ func (uc *List) List(ctx context.Context, q ListQuery) (ListResult, error) {
 	}
 
 	// The request context has no deadline of its own; this one makes the
-	// driver cancel the query and free its pooled connection (H-01).
+	// driver cancel the query and free its pooled connection.
 	qctx, cancel := context.WithTimeout(ctx, uc.timeout)
 	defer cancel()
 	rows, err := uc.repo.List(qctx, filter, pageWindow(page, limit))
@@ -145,7 +145,7 @@ func validateListQuery(q ListQuery) (f ListFilter, page, limit int, err error) {
 		}
 	}
 	// page × limit ≤ MaxDepth, compared as page ≤ MaxDepth / limit: the
-	// product of an arbitrary page would overflow int (M-01), the quotient
+	// product of an arbitrary page would overflow int, the quotient
 	// cannot. With integers this is exact: page·limit ≤ D ⇔ page ≤ ⌊D/limit⌋.
 	// Skipped for an invalid limit, which already has its own error.
 	if limitOK && page > MaxDepth/limit {

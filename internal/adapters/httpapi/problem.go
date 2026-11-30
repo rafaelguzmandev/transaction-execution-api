@@ -15,7 +15,7 @@ import (
 const problemContentType = "application/problem+json"
 
 // codeQueryTimeout is the code of the 503 of a GET /transactions query
-// cancelled by its deadline (H-01).
+// cancelled by its deadline.
 const codeQueryTimeout = "QUERY_TIMEOUT"
 
 // problem is an RFC 9457 problem detail with the extensions of spec §8.
@@ -90,7 +90,7 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 		return p, true
 	case errors.Is(err, application.ErrQueryTimeout):
 		// A read that changed nothing: unlike the provider errors above,
-		// retrying it is always safe (H-01).
+		// retrying it is always safe.
 		return problem{
 			Type: "/problems/query-timeout", Title: "Query timeout", Status: http.StatusServiceUnavailable,
 			Detail: "The query did not complete in time. It is safe to retry; narrowing the filters or the page depth makes it cheaper.",
@@ -166,14 +166,14 @@ func writeInternalError(w http.ResponseWriter, logger *slog.Logger) {
 }
 
 // logOutcome logs a resolved transaction with its correlation ids
-// (constitution §7). Never description nor bodies.
+// Never description nor bodies.
 func (h *handler) logOutcome(ctx context.Context, tx domain.Transaction, err error) {
 	logger := h.loggerFor(ctx)
 
 	if errors.Is(err, application.ErrPersistence) {
 		// spec §6.4: everything needed to reconcile by hand. The use case
 		// already resolved the provider id, even when only an invalid
-		// response carried it (P-02, M-03).
+		// response carried it (P-02).
 		var providerID string
 		if perr, ok := errors.AsType[*application.PersistenceError](err); ok {
 			providerID = perr.ProviderTransactionID

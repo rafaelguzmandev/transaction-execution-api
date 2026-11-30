@@ -1,4 +1,4 @@
--- T18: EXPLAIN (ANALYZE, BUFFERS) of the queries GET /transactions issues.
+-- EXPLAIN (ANALYZE, BUFFERS) of the queries GET /transactions issues.
 -- Each statement is the repository's exact SQL (adapters/postgres List) with
 -- the parameters written as literals, which yields the same custom plan pgx
 -- gets for an unnamed prepared statement. LIMIT 21 is the default limit (20)

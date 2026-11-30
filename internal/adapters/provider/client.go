@@ -153,7 +153,7 @@ type wireRequest struct {
 
 // Execute sends req to the provider. Only a dial error, which proves the
 // request never left, is retried: the provider has no idempotency key, so
-// retrying anything else could move the money twice (ADR-0003).
+// retrying anything else could move the money twice.
 func (c *Client) Execute(ctx context.Context, req application.ProviderRequest) (application.ProviderResult, error) {
 	res, _, err := c.exchange(ctx, req)
 	return res, err
@@ -323,7 +323,7 @@ func (c *Client) approval(body wireResponse) (application.ProviderResult, error)
 		}
 	}
 	// It is stored and used for reconciliation: a NUL or control character
-	// makes it untrustworthy and unstorable (C-01).
+	// makes it untrustworthy, and PostgreSQL could not store a NUL.
 	if !domain.ValidIdentifier(body.TransactionID) {
 		return invalid(fmt.Errorf("transactionId: %w", errInvalidText))
 	}

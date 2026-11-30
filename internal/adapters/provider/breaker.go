@@ -12,7 +12,7 @@ import (
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 )
 
-// Fixed thresholds of plan §8. Only the failure ratio and the open timeout
+// Fixed breaker thresholds. Only the failure ratio and the open timeout
 // are configurable (BREAKER_FAILURE_RATIO, BREAKER_OPEN_TIMEOUT).
 const (
 	// breakerConsecutiveFailures opens the breaker on its own, however few
@@ -69,7 +69,7 @@ type call struct {
 }
 
 // NewBreaker wraps client in a circuit breaker configured with cfg and the
-// fixed thresholds of plan §8.
+// fixed thresholds above.
 func NewBreaker(client *Client, cfg BreakerConfig) (*Breaker, error) {
 	return newBreaker(client, cfg)
 }

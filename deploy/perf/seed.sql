@@ -1,9 +1,9 @@
--- T18: seeds 1,000,000 transactions for the EXPLAIN ANALYZE evidence.
+-- Seeds 1,000,000 transactions for the EXPLAIN ANALYZE evidence.
 -- DEVELOPMENT ONLY: it TRUNCATEs the table first, so every run starts from
 -- the same shape of data. The table must exist (the API applies the
 -- migration on start: run `make up` first).
 --
--- Distribution (plan §9):
+-- Distribution:
 --   status   ≈ 95 % EXECUTED, 4 % REJECTED, 0.5 % FAILED, 0.5 % UNKNOWN
 --   type     ≈ 60 % DEBIT, 40 % CREDIT (REJECTED rows are always DEBIT:
 --            the mock's only business rejection is INSUFFICIENT_FUNDS)

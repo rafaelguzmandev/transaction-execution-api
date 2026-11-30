@@ -2,7 +2,7 @@
 
 Este documento explica las decisiones de mayor impacto del servicio: qué problema resolvía cada una, qué se eligió y qué cuesta. El comportamiento exacto (estados, matriz del proveedor, errores) está en [`spec.md`](spec.md); el contrato HTTP, en [`../api/openapi.yaml`](../api/openapi.yaml).
 
-Algunos comentarios del código citan identificadores del proceso de desarrollo (`ADR-0005`, `plan §8`, `C-01`…). La [tabla del final](#identificadores-citados-en-el-código) dice a qué sección de este documento corresponde cada uno.
+El código de producción solo cita identificadores publicados en [`spec.md`](spec.md). Los tests, en cambio, llevan en su nombre o en sus comentarios identificadores del proceso de desarrollo (`C-01`, `H-01`, `ADR-0005`…). La [tabla del final](#identificadores-citados-en-el-código) dice a qué sección de este documento corresponde cada uno.
 
 ## Contenido
 
@@ -218,7 +218,7 @@ Con `SIGTERM`, el servidor deja de aceptar conexiones, espera a los requests en 
 
 ## Identificadores citados en el código
 
-Los comentarios y nombres de tests usan identificadores del proceso de desarrollo. Los de requisitos y escenarios (`FR-xx`, `NFR-xx`, `A-xx`, `E-xx`, `P-xx`, `S-xx`) están en [`spec.md`](spec.md). Los demás corresponden a:
+Los nombres y comentarios de los tests usan identificadores del proceso de desarrollo. Los de requisitos y escenarios (`FR-xx`, `NFR-xx`, `A-xx`, `E-xx`, `P-xx`, `S-xx`) están en [`spec.md`](spec.md). Los demás corresponden a:
 
 | Identificador | Tema | Dónde se explica |
 |---|---|---|

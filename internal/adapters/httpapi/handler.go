@@ -118,7 +118,7 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 		return zero, bodyError(err)
 	}
 	// encoding/json would silently replace invalid UTF-8 with U+FFFD, so the
-	// text stored would not be the text received (C-01).
+	// text stored would not be the text received.
 	if !utf8.Valid(raw) {
 		return zero, bodyError(errBodyNotUTF8)
 	}

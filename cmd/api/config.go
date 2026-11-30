@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// maxProviderRetries caps PROVIDER_MAX_RETRIES (plan §10): one retry of
+	// maxProviderRetries caps PROVIDER_MAX_RETRIES: one retry of
 	// the connection is enough, and every extra one stretches the budget.
 	maxProviderRetries = 1
 
@@ -24,7 +24,7 @@ const (
 )
 
 // config holds every setting of the service, read from the environment
-// variables of plan §10.
+// (see .env.example).
 type config struct {
 	HTTPAddr           string
 	DatabaseURL        string
@@ -33,8 +33,8 @@ type config struct {
 	ProviderBaseURL    string
 	ProviderTimeout    time.Duration
 	ProviderMaxRetries int
-	// BreakerFailureRatio and BreakerOpenTimeout tune the circuit breaker
-	// (T17); its other thresholds are fixed in the provider package.
+	// BreakerFailureRatio and BreakerOpenTimeout tune the circuit breaker;
+	// its other thresholds are fixed in the provider package.
 	BreakerFailureRatio float64
 	BreakerOpenTimeout  time.Duration
 	ShutdownTimeout     time.Duration
@@ -75,7 +75,7 @@ type serverLimits struct {
 	write time.Duration // WriteTimeout: from the end of the headers
 }
 
-// checkTimeBudget enforces plan §8 (H-02). The handler reads the whole body
+// checkTimeBudget enforces the request time budget. The handler reads the whole body
 // before calling the provider, and net/http starts WriteTimeout when the
 // headers are read but ends the body read at ReadTimeout from the first
 // byte, so a POST may need, after its headers:

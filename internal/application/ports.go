@@ -18,7 +18,7 @@ type ProviderGateway interface {
 // TransactionRepository persists resolved transactions and lists them.
 type TransactionRepository interface {
 	// Save inserts tx. It must be idempotent on tx.ID() so it can be retried
-	// with the same id (ADR-0005).
+	// with the same id.
 	Save(ctx context.Context, tx domain.Transaction) error
 	// List returns the matching transactions ordered by createdAt DESC, id
 	// DESC, skipping p.Offset rows and returning at most p.Limit rows. The

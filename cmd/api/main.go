@@ -26,9 +26,9 @@ import (
 )
 
 const (
-	// http.Server timeouts (plan §6). ReadTimeout bounds reading the whole
+	// http.Server timeouts. ReadTimeout bounds reading the whole
 	// request and is part of the budget that must fit in WriteTimeout, which
-	// must stay below SHUTDOWN_TIMEOUT (plan §8, checkTimeBudget):
+	// must stay below SHUTDOWN_TIMEOUT (checkTimeBudget):
 	// 5 s + 4.075 s + 5 s + 0.5 s = 14.575 s < 15 s < 20 s with the defaults.
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 5 * time.Second
@@ -45,7 +45,7 @@ const (
 	// dbConnectTimeout bounds opening one database connection when
 	// DATABASE_URL sets no connect_timeout (pgx has none by default). Each
 	// INSERT attempt after the provider call may need a new connection, so
-	// three of them plus their backoffs must fit in SaveDeadline (ADR-0005).
+	// three of them plus their backoffs must fit in SaveDeadline.
 	dbConnectTimeout = time.Second
 )
 
@@ -62,7 +62,7 @@ func main() {
 
 // shutdownSignals returns a context cancelled by the first SIGINT/SIGTERM.
 // Its stop restores the default handling of both signals; serve calls it as
-// soon as the shutdown starts, so a second signal kills the process (L-01).
+// soon as the shutdown starts, so a second signal kills the process.
 func shutdownSignals() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
@@ -199,7 +199,7 @@ func newServer(handler http.Handler) *http.Server {
 //
 // stopSignals runs before the shutdown starts: from then on a second
 // SIGTERM gets the default action and kills the process, the operator's
-// way out of a shutdown that hangs (L-01).
+// way out of a shutdown that hangs.
 func serve(ctx context.Context, srv *http.Server, ln net.Listener, shutdownTimeout time.Duration, stopSignals func(), logger *slog.Logger) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

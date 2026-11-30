@@ -26,11 +26,11 @@ const (
 )
 
 // SaveDeadline bounds persisting one outcome, INSERT retries and backoffs
-// included (ADR-0005). main counts it in the request time budget.
+// included. main counts it in the request time budget.
 const SaveDeadline = 5 * time.Second
 
 // defaultSaveBackoffs are the waits before each INSERT retry after calling
-// the provider (ADR-0005): 2 retries, all inside SaveDeadline. They grow
+// the provider: 2 retries, all inside SaveDeadline. They grow
 // because the errors worth retrying (connection refused, a server that is
 // restarting) fail in about a millisecond: with a fixed 50 ms the three
 // attempts were over in ~100 ms. Growing waits spread them over ~0.5 s, which
@@ -70,7 +70,7 @@ type Execute struct {
 
 // NewExecute builds the use case. providerDeadline bounds the whole provider
 // call, including the gateway's own safe retries, so it must be at least the
-// gateway's worst case (plan §8); it is a safety net, not the per-try timeout.
+// gateway's worst case (provider.WorstCase); it is a safety net, not the per-try timeout.
 func NewExecute(
 	provider ProviderGateway,
 	repo TransactionRepository,
@@ -92,7 +92,7 @@ func NewExecute(
 	}
 }
 
-// Execute runs one transaction. The return contract (plan §3) is:
+// Execute runs one transaction. The return contract is:
 //   - (zero, *domain.ValidationError): format (400) or business rules (422);
 //     the provider was not called and nothing was persisted.
 //   - (tx, nil): EXECUTED or REJECTED, persisted (201).
@@ -100,10 +100,10 @@ func NewExecute(
 //     (503 / 504 / 502).
 //   - (tx, *PersistenceError): the outcome in tx could not be saved (500).
 //     It prevails: err matches ErrPersistence and no provider sentinel; the
-//     provider error and id travel in its fields for the log (M-03).
+//     provider error and id travel in its fields for the log.
 func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Transaction, error) {
 	// The id exists before the provider is called, so every INSERT retry
-	// reuses the same primary key (ADR-0005).
+	// reuses the same primary key.
 	id := uc.ids.NewID()
 	createdAt := uc.clock.Now()
 
@@ -138,7 +138,7 @@ func (uc *Execute) Execute(ctx context.Context, cmd ExecuteCommand) (domain.Tran
 }
 
 // persistenceError builds the ErrPersistence of an outcome that could not be
-// saved, keeping the provider id and error for the reconciliation log (M-03).
+// saved, keeping the provider id and error for the reconciliation log.
 func persistenceError(tx domain.Transaction, outcomeErr, cause error) *PersistenceError {
 	providerID := tx.ProviderTransactionID()
 	var invalid *InvalidResponseError
@@ -225,8 +225,7 @@ func applyResult(tx domain.Transaction, res ProviderResult) (domain.Transaction,
 }
 
 // save persists tx with one retry per saveBackoffs entry, all with the same
-// id and inside one saveDeadline, on a context detached from the client
-// (ADR-0005).
+// id and inside one saveDeadline, on a context detached from the client.
 // It returns the cause of the last failure; Execute wraps it.
 // The repository's Save is idempotent on the id, so a retry after an INSERT
 // that did commit is harmless.

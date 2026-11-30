@@ -32,7 +32,7 @@ const columns = `id, account_id, type, amount_cents, currency, description, stat
   provider_executed_at, created_at`
 
 // ON CONFLICT (id) DO NOTHING makes Save idempotent: the Execute use case
-// retries the INSERT with the same id (ADR-0005), and a retry after an INSERT
+// retries the INSERT with the same id, and a retry after an INSERT
 // that did commit must neither fail nor overwrite the saved row.
 const insertSQL = `
 INSERT INTO transactions (` + columns + `)
