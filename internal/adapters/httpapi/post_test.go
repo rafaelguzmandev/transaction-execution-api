@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
@@ -453,4 +454,56 @@ func TestPost_UnexpectedErrorIsAGeneric500WithoutInternals(t *testing.T) {
 	assertStatus(t, rec, http.StatusInternalServerError)
 	assertContentType(t, rec, "application/problem+json")
 	assertJSON(t, rec.Body.Bytes(), `{"type": "/problems/internal-error", "title": "Internal error", "status": 500}`)
+}
+
+// P-13: an open breaker is the same 503 as P-12 plus Retry-After in whole
+// seconds (rounded up). A plain P-12 has no Retry-After: the client could not
+// reach the provider, but we do not know when it will be back.
+func TestPost_S06_P13_OpenBreakerIs503WithRetryAfter(t *testing.T) {
+	tests := []struct {
+		name           string
+		err            error
+		wantRetryAfter string
+	}{
+		{"P-13 breaker open", &application.CircuitOpenError{RetryAfter: 30 * time.Second}, "30"},
+		{"P-13 rounds up to whole seconds", &application.CircuitOpenError{RetryAfter: 1500 * time.Millisecond}, "2"},
+		{"P-13 under a second is 1", &application.CircuitOpenError{RetryAfter: 100 * time.Millisecond}, "1"},
+		{"P-12 has no Retry-After", application.ErrProviderUnavailable, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			s.exec.tx, s.exec.err = failedTx(t), fmt.Errorf("transaction tx-failed: %w", tt.err)
+
+			rec := s.post(challengeRequest)
+
+			assertStatus(t, rec, http.StatusServiceUnavailable)
+			assertContentType(t, rec, "application/problem+json")
+			if got := rec.Header().Get("Retry-After"); got != tt.wantRetryAfter {
+				t.Errorf("Retry-After = %q, want %q", got, tt.wantRetryAfter)
+			}
+			assertJSON(t, rec.Body.Bytes(), `{
+			  "type": "/problems/provider-unavailable",
+			  "title": "Provider unavailable",
+			  "status": 503,
+			  "detail": "The provider could not be reached; the transaction was not executed.",
+			  "code": "PROVIDER_UNAVAILABLE",
+			  "transactionId": "tx-failed"
+			}`)
+		})
+	}
+}
+
+// An UNKNOWN must never carry Retry-After: it is not safe to retry.
+func TestPost_S06_RetryAfterNeverAccompaniesAnUncertainOutcome(t *testing.T) {
+	s := newServer()
+	s.exec.tx = unknownTx(t, application.FailureCodeProviderTimeout)
+	s.exec.err = errors.Join(&application.CircuitOpenError{RetryAfter: 30 * time.Second}, application.ErrProviderTimeout)
+
+	rec := s.post(challengeRequest)
+
+	assertStatus(t, rec, http.StatusGatewayTimeout)
+	if got := rec.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After = %q, want none on a 504", got)
+	}
 }

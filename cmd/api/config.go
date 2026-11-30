@@ -11,8 +11,7 @@ import (
 )
 
 // config holds every setting of the service, read from the environment
-// variables of plan §10. The BREAKER_* variables belong to the circuit
-// breaker (T17) and are not read yet.
+// variables of plan §10.
 type config struct {
 	HTTPAddr           string
 	DatabaseURL        string
@@ -21,8 +20,12 @@ type config struct {
 	ProviderBaseURL    string
 	ProviderTimeout    time.Duration
 	ProviderMaxRetries int
-	ShutdownTimeout    time.Duration
-	LogLevel           slog.Level
+	// BreakerFailureRatio and BreakerOpenTimeout tune the circuit breaker
+	// (T17); its other thresholds are fixed in the provider package.
+	BreakerFailureRatio float64
+	BreakerOpenTimeout  time.Duration
+	ShutdownTimeout     time.Duration
+	LogLevel            slog.Level
 }
 
 // loadConfig reads the configuration through getenv (os.Getenv in main) and
@@ -31,15 +34,17 @@ type config struct {
 func loadConfig(getenv func(string) string) (config, error) {
 	r := envReader{getenv: getenv}
 	cfg := config{
-		HTTPAddr:           r.str("HTTP_ADDR", ":8080"),
-		DatabaseURL:        r.required("DATABASE_URL"),
-		DBMaxConns:         r.int32("DB_MAX_CONNS", 20, 1),
-		MigrateOnStart:     r.bool("MIGRATE_ON_START", true),
-		ProviderBaseURL:    r.required("PROVIDER_BASE_URL"),
-		ProviderTimeout:    r.duration("PROVIDER_TIMEOUT", 3*time.Second),
-		ProviderMaxRetries: r.int("PROVIDER_MAX_RETRIES", 1, 0),
-		ShutdownTimeout:    r.duration("SHUTDOWN_TIMEOUT", 20*time.Second),
-		LogLevel:           r.logLevel("LOG_LEVEL", slog.LevelInfo),
+		HTTPAddr:            r.str("HTTP_ADDR", ":8080"),
+		DatabaseURL:         r.required("DATABASE_URL"),
+		DBMaxConns:          r.int32("DB_MAX_CONNS", 20, 1),
+		MigrateOnStart:      r.bool("MIGRATE_ON_START", true),
+		ProviderBaseURL:     r.required("PROVIDER_BASE_URL"),
+		ProviderTimeout:     r.duration("PROVIDER_TIMEOUT", 3*time.Second),
+		ProviderMaxRetries:  r.int("PROVIDER_MAX_RETRIES", 1, 0),
+		BreakerFailureRatio: r.ratio("BREAKER_FAILURE_RATIO", 0.5),
+		BreakerOpenTimeout:  r.duration("BREAKER_OPEN_TIMEOUT", 30*time.Second),
+		ShutdownTimeout:     r.duration("SHUTDOWN_TIMEOUT", 20*time.Second),
+		LogLevel:            r.logLevel("LOG_LEVEL", slog.LevelInfo),
 	}
 	if err := errors.Join(r.errs...); err != nil {
 		return config{}, fmt.Errorf("invalid configuration: %w", err)
@@ -104,6 +109,21 @@ func (r *envReader) int32(key string, def, minimum int32) int32 {
 		return def
 	}
 	return int32(n)
+}
+
+// ratio reads a fraction in (0, 1]. The positive range check also rejects
+// NaN, which ParseFloat accepts.
+func (r *envReader) ratio(key string, def float64) float64 {
+	raw, ok := r.lookup(key)
+	if !ok {
+		return def
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || !(f > 0 && f <= 1) {
+		r.fail(key, "must be a number in (0, 1], got %q", raw)
+		return def
+	}
+	return f
 }
 
 func (r *envReader) bool(key string, def bool) bool {

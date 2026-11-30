@@ -1,6 +1,9 @@
 package application
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Technical provider errors (spec §6.3). A rejection confirmed by the provider
 // is not one of them: it arrives as a ProviderResult with OutcomeRejected.
@@ -20,6 +23,23 @@ var (
 	// sending (P-02…P-04, P-07…P-09, P-11). → UNKNOWN, 502.
 	ErrProviderInvalidResponse = errors.New("provider invalid response")
 )
+
+// CircuitOpenError is an ErrProviderUnavailable returned without calling the
+// provider because the circuit breaker is open, or half-open with all its
+// probes in flight (P-13). The request surely never left → FAILED, 503.
+type CircuitOpenError struct {
+	// RetryAfter is how long the client should wait before retrying; the
+	// handler sends it as the Retry-After header.
+	RetryAfter time.Duration
+}
+
+func (e *CircuitOpenError) Error() string {
+	return ErrProviderUnavailable.Error() + ": circuit breaker is open"
+}
+
+// Unwrap makes errors.Is(err, ErrProviderUnavailable) true, so the use case
+// stores it as FAILED exactly like P-12.
+func (e *CircuitOpenError) Unwrap() error { return ErrProviderUnavailable }
 
 // ErrPersistence means the transaction could not be saved after its retries
 // (spec §6.4, ADR-0005). It prevails over any provider error. → 500.

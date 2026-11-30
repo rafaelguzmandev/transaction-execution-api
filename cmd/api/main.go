@@ -85,7 +85,7 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		logger.Info("migrations applied")
 	}
 
-	gateway, err := provider.NewClient(provider.Config{
+	client, err := provider.NewClient(provider.Config{
 		BaseURL:    cfg.ProviderBaseURL,
 		Timeout:    cfg.ProviderTimeout,
 		MaxRetries: cfg.ProviderMaxRetries,
@@ -93,6 +93,15 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	})
 	if err != nil {
 		return fmt.Errorf("provider client: %w", err)
+	}
+	// The breaker wraps the client's whole call, connection retry included.
+	gateway, err := provider.NewBreaker(client, provider.BreakerConfig{
+		FailureRatio: cfg.BreakerFailureRatio,
+		OpenTimeout:  cfg.BreakerOpenTimeout,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("provider circuit breaker: %w", err)
 	}
 
 	repo := postgres.NewTransactionRepository(pool)

@@ -139,6 +139,14 @@ type wireRequest struct {
 // the request never left, is retried: the provider has no idempotency key,
 // so retrying anything else could move the money twice (ADR-0003).
 func (c *Client) Execute(ctx context.Context, req application.ProviderRequest) (application.ProviderResult, error) {
+	res, _, err := c.exchange(ctx, req)
+	return res, err
+}
+
+// exchange is Execute plus the HTTP status of the last attempt's complete
+// answer, or 0 when none was read (transport error). The Breaker needs it:
+// the same result counts differently with a 4xx or a 5xx (spec §6.3).
+func (c *Client) exchange(ctx context.Context, req application.ProviderRequest) (application.ProviderResult, int, error) {
 	body, err := json.Marshal(wireRequest{
 		AccountID: req.AccountID,
 		Type:      string(req.Type),
@@ -147,54 +155,58 @@ func (c *Client) Execute(ctx context.Context, req application.ProviderRequest) (
 	})
 	if err != nil {
 		// Nothing was sent.
-		return application.ProviderResult{}, fmt.Errorf("%w: encode request: %w", application.ErrProviderUnavailable, err)
+		return application.ProviderResult{}, 0, fmt.Errorf("%w: encode request: %w", application.ErrProviderUnavailable, err)
 	}
 
 	for retry := 0; ; retry++ {
-		res, err := c.attempt(ctx, body)
+		res, status, err := c.attempt(ctx, body)
 		if err == nil || !errors.Is(err, application.ErrProviderUnavailable) || retry == c.maxRetries {
-			return res, err
+			return res, status, err
 		}
 		wait := retryBackoff/2 + c.jitter(retryBackoff)
 		if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
-			return application.ProviderResult{}, err
+			return application.ProviderResult{}, status, err
 		}
 	}
 }
 
-// attempt performs one HTTP exchange bounded by the per-attempt timeout.
-func (c *Client) attempt(ctx context.Context, body []byte) (application.ProviderResult, error) {
+// attempt performs one HTTP exchange bounded by the per-attempt timeout. The
+// status is that of a complete answer, or 0 if the exchange broke before one
+// was read.
+func (c *Client) attempt(ctx context.Context, body []byte) (application.ProviderResult, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return application.ProviderResult{}, fmt.Errorf("%w: build request: %w", application.ErrProviderUnavailable, err)
+		return application.ProviderResult{}, 0, fmt.Errorf("%w: build request: %w", application.ErrProviderUnavailable, err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return application.ProviderResult{}, classifyTransportError(err)
+		return application.ProviderResult{}, 0, classifyTransportError(err)
 	}
 	defer resp.Body.Close()
 
 	// 1xx (only 101 reaches here) and 3xx are never valid: classify them
 	// without reading a body that may never end.
 	if !isSuccess(resp.StatusCode) && !isFailure(resp.StatusCode) {
-		return application.ProviderResult{}, &application.InvalidResponseError{
+		return application.ProviderResult{}, resp.StatusCode, &application.InvalidResponseError{
 			Err: fmt.Errorf("%w %d", errUnexpectedStatus, resp.StatusCode),
 		}
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return application.ProviderResult{}, classifyTransportError(err)
+		// The answer broke mid-body (P-10/P-11): there is no complete answer.
+		return application.ProviderResult{}, 0, classifyTransportError(err)
 	}
 	if len(raw) > maxResponseBytes {
-		return application.ProviderResult{}, &application.InvalidResponseError{Err: errBodyTooLarge}
+		return application.ProviderResult{}, resp.StatusCode, &application.InvalidResponseError{Err: errBodyTooLarge}
 	}
-	return c.interpret(resp.StatusCode, raw)
+	res, err := c.interpret(resp.StatusCode, raw)
+	return res, resp.StatusCode, err
 }
 
 // classifyTransportError applies the order of spec §6.3. It matters: a

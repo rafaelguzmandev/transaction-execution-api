@@ -540,3 +540,28 @@ func TestNewExecute_NFR02_PersistenceDefaults(t *testing.T) {
 		t.Fatalf("providerDeadline = %v, want 1s", uc.providerDeadline)
 	}
 }
+
+// P-13: the breaker's error is an ErrProviderUnavailable, so the transaction
+// is FAILED and persisted like P-12, and the error keeps its RetryAfter for
+// the handler's Retry-After header.
+func TestExecute_S06_P13_OpenBreakerIsPersistedAsFailedWithRetryAfter(t *testing.T) {
+	h := newHarness(t, ProviderResult{}, &CircuitOpenError{RetryAfter: 30 * time.Second})
+
+	tx, err := h.uc.Execute(context.Background(), validCommand(t))
+
+	var open *CircuitOpenError
+	if !errors.As(err, &open) {
+		t.Fatalf("Execute() error = %v, want *CircuitOpenError in the chain", err)
+	}
+	if open.RetryAfter != 30*time.Second {
+		t.Errorf("RetryAfter = %v, want 30s", open.RetryAfter)
+	}
+	if !errors.Is(err, ErrProviderUnavailable) {
+		t.Errorf("Execute() error = %v, want errors.Is ErrProviderUnavailable", err)
+	}
+	if tx.Status() != domain.StatusFailed || tx.FailureCode() != FailureCodeProviderUnavailable {
+		t.Errorf("transaction = %s/%s, want FAILED/%s", tx.Status(), tx.FailureCode(), FailureCodeProviderUnavailable)
+	}
+	h.assertCalls(t, 1, 1)
+	h.assertPersisted(t, tx)
+}

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/application"
 	"github.com/rafaelguzmandev/transaction-execution-api/internal/domain"
@@ -23,6 +25,9 @@ type problem struct {
 	TransactionStatus     string       `json:"transactionStatus,omitempty"`
 	ProviderTransactionID string       `json:"providerTransactionId,omitempty"`
 	Errors                []fieldError `json:"errors,omitempty"`
+
+	// retryAfter becomes the Retry-After header, not part of the body.
+	retryAfter time.Duration
 }
 
 type fieldError struct {
@@ -68,11 +73,17 @@ func problemFor(err error, tx domain.Transaction) (problem, bool) {
 			Code:   application.FailureCodeProviderInvalidResponse, TransactionID: tx.ID(),
 		}, true
 	case errors.Is(err, application.ErrProviderUnavailable):
-		return problem{
+		p := problem{
 			Type: "/problems/provider-unavailable", Title: "Provider unavailable", Status: http.StatusServiceUnavailable,
 			Detail: "The provider could not be reached; the transaction was not executed.",
 			Code:   application.FailureCodeProviderUnavailable, TransactionID: tx.ID(),
-		}, true
+		}
+		// P-13: only an open breaker knows when it is worth trying again.
+		var open *application.CircuitOpenError
+		if errors.As(err, &open) {
+			p.retryAfter = open.RetryAfter
+		}
+		return p, true
 	default:
 		return problem{}, false
 	}
@@ -121,7 +132,17 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error, 
 		writeInternalError(w, logger)
 		return
 	}
+	if p.retryAfter > 0 {
+		w.Header().Set("Retry-After", retryAfterSeconds(p.retryAfter))
+	}
 	writeBody(w, logger, p.Status, problemContentType, p)
+}
+
+// retryAfterSeconds formats d as the delay-seconds of Retry-After (RFC 9110
+// §10.2.3), rounded up so the client never retries before the breaker can
+// let it through.
+func retryAfterSeconds(d time.Duration) string {
+	return strconv.FormatInt(int64((d+time.Second-1)/time.Second), 10)
 }
 
 func writeInternalError(w http.ResponseWriter, logger *slog.Logger) {
